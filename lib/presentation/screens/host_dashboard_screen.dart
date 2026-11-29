@@ -22,6 +22,7 @@ import 'package:kelola/domain/probes/k8s_reader_probes.dart';
 import 'package:kelola/domain/probes/dashboard_probe.dart';
 import 'package:kelola/domain/probes/host_facts_probe.dart';
 import 'package:kelola/domain/probes/service_detect_probe.dart';
+import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/widget/publish_home_widget.dart';
 import 'package:kelola/presentation/destructive_auth.dart';
@@ -642,9 +643,12 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
             StackSection(
               detection: _stack,
               now: DateTime.now(),
-              onOpen: (service) => _open(
-                (id) => WebLensScreen(hostId: id, service: service),
-              ),
+              // DB and PHP-FPM screens arrive in later M53 tasks.
+              onOpen: (service) {
+                if (descriptorFor(service.id).family == ServiceFamily.web) {
+                  _open((id) => WebLensScreen(hostId: id, service: service));
+                }
+              },
               onOpenContainers: () =>
                   _open((id) => ContainersScreen(hostId: id)),
             ),

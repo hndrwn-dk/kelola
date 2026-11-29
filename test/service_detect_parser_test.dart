@@ -40,6 +40,7 @@ void main() {
     expect(d.services.map((s) => s.id).toSet(), {
       ServiceId.nginx,
       ServiceId.postgres,
+      ServiceId.phpFpm,
     });
     expect(d.readAt, _now);
   });
@@ -190,6 +191,74 @@ void main() {
       now: _now,
     );
     expect(j.listeningPorts, [443, 8080]);
+  });
+
+  group('phpFpm', () {
+    ServiceDetection parse(String units, String bins, String versions) =>
+        parseServiceDetection(
+          '---UNITS---\n$units\n---BIN---\n$bins\n---VERSION---\n$versions\n'
+          '---PORTS---\n',
+          now: _now,
+        );
+
+    test('ubuntu: running unit wins, paired binary gives the version', () {
+      final d = parse(
+        'php7.4-fpm.service inactive dead\n'
+            'php8.3-fpm.service active running',
+        'php-fpm7.4 /usr/sbin/php-fpm7.4\nphp-fpm8.3 /usr/sbin/php-fpm8.3',
+        'phpFpm:php-fpm7.4 PHP 7.4.33 (fpm-fcgi) (built: x)\n'
+            'phpFpm:php-fpm8.3 PHP 8.3.6 (fpm-fcgi) (built: x)',
+      );
+      final s = _find(d, ServiceId.phpFpm)!;
+      expect(s.state, ServiceState.running);
+      expect(s.unit, 'php8.3-fpm.service');
+      expect(s.version, '8.3.6');
+      expect(s.binaries, {
+        'php-fpm7.4': '/usr/sbin/php-fpm7.4',
+        'php-fpm8.3': '/usr/sbin/php-fpm8.3',
+      });
+    });
+
+    test('rocky: php-fpm.service', () {
+      final d = parse(
+        'php-fpm.service active running',
+        'php-fpm /usr/sbin/php-fpm',
+        'phpFpm:php-fpm PHP 8.2.20 (fpm-fcgi)',
+      );
+      final s = _find(d, ServiceId.phpFpm)!;
+      expect(s.unit, 'php-fpm.service');
+      expect(s.version, '8.2.20');
+    });
+
+    test('alpine rc-status line', () {
+      final d = parse(
+        ' php-fpm83                         [  started  ]',
+        'php-fpm83 /usr/sbin/php-fpm83',
+        'phpFpm:php-fpm83 PHP 8.3.12 (fpm-fcgi)',
+      );
+      final s = _find(d, ServiceId.phpFpm)!;
+      expect(s.state, ServiceState.running);
+      expect(s.unit, 'php-fpm83');
+      expect(s.version, '8.3.12');
+    });
+
+    test('junk path and junk name are dropped', () {
+      final d = parse(
+        '',
+        'php-fpm8.3 relative/path\nphp-fpmX;rm /usr/sbin/php-fpmX;rm',
+        '',
+      );
+      expect(_find(d, ServiceId.phpFpm), isNull);
+    });
+
+    test('probe command lists the fpm binaries and their versions', () {
+      final cmd = const ServiceDetectProbe().command(
+        HostFacts.undiscovered.copyWith(init: InitSystem.systemd),
+      );
+      expect(cmd, contains('/usr/sbin/php-fpm*'));
+      expect(cmd, contains('head -n 4'));
+      expect(cmd, contains('phpFpm:'));
+    });
   });
 
   group('ServiceDetectProbe command', () {

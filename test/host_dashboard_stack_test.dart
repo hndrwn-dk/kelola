@@ -45,12 +45,6 @@ const _apache = DetectedService(
   state: ServiceState.stopped,
   unit: 'apache2.service',
 );
-const _postgres = DetectedService(
-  id: ServiceId.postgres,
-  state: ServiceState.running,
-  unit: 'postgresql.service',
-  version: '16.2',
-);
 
 final _readAt = DateTime.utc(2026, 11, 10, 12);
 
@@ -116,8 +110,17 @@ void main() {
       expect(find.text('STACK'), findsNothing);
       expect(find.byType(ToolTile), findsNothing);
 
-      // Nothing with a lens: hidden too.
-      await _pumpSection(tester, _detection(const [_postgres]));
+      // Nothing with a lens (a container mariadb has none yet): hidden too.
+      await _pumpSection(
+        tester,
+        _detection(const [
+          DetectedService(
+            id: ServiceId.mariadb,
+            state: ServiceState.running,
+            container: 'db',
+          ),
+        ]),
+      );
       expect(find.text('STACK'), findsNothing);
       expect(find.byType(ToolTile), findsNothing);
 
@@ -199,12 +202,22 @@ void main() {
       expect(tile.meta, '1 container');
     });
 
-    testWidgets('service without lens (postgres in M52) not shown',
-        (tester) async {
-      await _pumpSection(tester, _detection(const [_postgres, _nginx]));
+    testWidgets('container service without lens not shown', (tester) async {
+      await _pumpSection(
+        tester,
+        _detection(const [
+          DetectedService(
+            id: ServiceId.mariadb,
+            state: ServiceState.running,
+            container: 'db',
+            image: 'mariadb:11.4',
+          ),
+          _nginx,
+        ]),
+      );
       expect(find.text('STACK'), findsOneWidget);
       expect(find.byType(ToolTile), findsOneWidget);
-      expect(find.text('PostgreSQL'), findsNothing);
+      expect(find.text('MariaDB'), findsNothing);
       expect(find.text('nginx'), findsOneWidget);
     });
 

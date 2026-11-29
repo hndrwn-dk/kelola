@@ -33,8 +33,11 @@ class ServiceDetectProbe extends Probe<ServiceDetection> {
       'for b in ${_binaryNames().join(' ')}; do',
       '  p=\$(command -v "\$b" 2>/dev/null) && echo "\$b \$p"',
       'done',
+      // Versioned PHP-FPM binaries (`php-fpm8.3`): constants only.
+      _phpFpmBinLine,
       'echo ---VERSION---',
       ..._versionLines(),
+      _phpFpmVersionLine,
       'echo ---PORTS---',
       // No -p: the owning process needs root, and guessing it from a port
       // would be fabrication.
@@ -56,6 +59,17 @@ class ServiceDetectProbe extends Probe<ServiceDetection> {
       'true',
     ].join('\n');
   }
+
+  static const _phpFpmGlob = '/usr/sbin/php-fpm* /usr/local/sbin/php-fpm*';
+
+  static const _phpFpmBinLine =
+      'for p in $_phpFpmGlob; do [ -f "\$p" ] && [ -x "\$p" ] && '
+      'echo "\${p##*/} \$p"; done | head -n 4';
+
+  static const _phpFpmVersionLine =
+      'for p in $_phpFpmGlob; do [ -f "\$p" ] && [ -x "\$p" ] && '
+      "{ printf 'phpFpm:%s ' \"\${p##*/}\"; \"\$p\" -v 2>/dev/null | head -1; }; "
+      'done | head -n 4';
 
   List<String> _unitsLines(InitSystem init) {
     switch (init) {

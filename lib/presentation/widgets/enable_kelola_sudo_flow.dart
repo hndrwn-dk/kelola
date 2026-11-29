@@ -422,7 +422,9 @@ List<DetectedService> _hostWebLensServices(
 ) {
   final byId = <ServiceId, DetectedService>{};
   for (final s in [?current, ...cached]) {
-    if (hasLens(s.id) && !s.inContainer) {
+    if (hasLensFor(s) &&
+        !s.inContainer &&
+        descriptorFor(s.id).family == ServiceFamily.web) {
       byId.putIfAbsent(s.id, () => s);
     }
   }

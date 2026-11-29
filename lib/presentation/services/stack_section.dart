@@ -57,7 +57,7 @@ class StackSection extends StatelessWidget {
     final withLens = [
       if (d != null)
         for (final s in d.services)
-          if (hasLens(s.id)) s,
+          if (hasLensFor(s)) s,
     ];
     final stopped = withLens.where(isCollapsedStackService).length;
     final tiles = <Widget>[

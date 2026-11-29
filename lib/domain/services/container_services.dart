@@ -50,6 +50,9 @@ ServiceId? serviceIdForContainer({
       cmd.contains('httpd-foreground')) {
     return ServiceId.apache;
   }
+  if (repo == 'php' && tag.contains('fpm') || firstWord == 'php-fpm') {
+    return ServiceId.phpFpm;
+  }
   if (repo == 'mariadb' || cmd.contains('mariadbd')) {
     return ServiceId.mariadb;
   }

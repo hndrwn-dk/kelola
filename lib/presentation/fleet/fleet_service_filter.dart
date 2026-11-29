@@ -46,6 +46,7 @@ String serviceShortLabel(ServiceId id) => switch (id) {
   ServiceId.mariadb => 'mariadb',
   ServiceId.mysql => 'mysql',
   ServiceId.postgres => 'postgres',
+  ServiceId.phpFpm => 'php-fpm',
 };
 
 String servicePillLabel(ServiceId id, int count) =>
