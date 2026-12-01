@@ -62,13 +62,20 @@ class ServiceDetectProbe extends Probe<ServiceDetection> {
 
   static const _phpFpmGlob = '/usr/sbin/php-fpm* /usr/local/sbin/php-fpm*';
 
+  // Only FPM-looking names are listed or run (a `php-fpm-wrapper` is not).
+  static const _phpFpmNameGuard =
+      'case "\${p##*/}" in php-fpm|php-fpm[0-9]*) ;; *) continue ;; esac; ';
+
   static const _phpFpmBinLine =
-      'for p in $_phpFpmGlob; do [ -f "\$p" ] && [ -x "\$p" ] && '
+      'for p in $_phpFpmGlob; do $_phpFpmNameGuard'
+      '[ -f "\$p" ] && [ -x "\$p" ] && '
       'echo "\${p##*/} \$p"; done | head -n 4';
 
   static const _phpFpmVersionLine =
-      'for p in $_phpFpmGlob; do [ -f "\$p" ] && [ -x "\$p" ] && '
-      "{ printf 'phpFpm:%s ' \"\${p##*/}\"; \"\$p\" -v 2>/dev/null | head -1; }; "
+      'for p in $_phpFpmGlob; do $_phpFpmNameGuard'
+      '[ -f "\$p" ] && [ -x "\$p" ] && '
+      '{ v=\$("\$p" -v 2>/dev/null | head -1); '
+      "printf 'phpFpm:%s %s\\n' \"\${p##*/}\" \"\$v\"; }; "
       'done | head -n 4';
 
   List<String> _unitsLines(InitSystem init) {

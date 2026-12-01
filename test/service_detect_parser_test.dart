@@ -251,6 +251,54 @@ void main() {
       expect(_find(d, ServiceId.phpFpm), isNull);
     });
 
+    test('exporter unit never claims phpFpm', () {
+      final d = parse(
+        'php-fpm_exporter.service active running\n'
+            'php-fpm-exporter.service active running\n'
+            'php-fpm.service inactive dead',
+        'php-fpm /usr/sbin/php-fpm',
+        'phpFpm:php-fpm PHP 8.2.20 (fpm-fcgi)',
+      );
+      final s = _find(d, ServiceId.phpFpm)!;
+      expect(s.state, ServiceState.stopped);
+      expect(s.unit, 'php-fpm.service');
+    });
+
+    test('openrc: php-fpm83 matches, php-fpm-exporter does not', () {
+      final d = parse(
+        ' php-fpm-exporter  [  started  ]',
+        '',
+        '',
+      );
+      expect(_find(d, ServiceId.phpFpm), isNull);
+      final e = parse(' php-fpm83  [  started  ]', '', '');
+      expect(_find(e, ServiceId.phpFpm)!.unit, 'php-fpm83');
+    });
+
+    test('a binary with an empty version line gets none; others keep theirs',
+        () {
+      final d = parse(
+        'php7.4-fpm.service active running',
+        'php-fpm7.4 /usr/sbin/php-fpm7.4\nphp-fpm8.3 /usr/sbin/php-fpm8.3',
+        'phpFpm:php-fpm7.4 \nphpFpm:php-fpm8.3 PHP 8.3.6 (fpm-fcgi)',
+      );
+      expect(_find(d, ServiceId.phpFpm)!.version, isNull);
+      final e = parse(
+        'php8.3-fpm.service active running',
+        'php-fpm7.4 /usr/sbin/php-fpm7.4\nphp-fpm8.3 /usr/sbin/php-fpm8.3',
+        'phpFpm:php-fpm7.4 \nphpFpm:php-fpm8.3 PHP 8.3.6 (fpm-fcgi)',
+      );
+      expect(_find(e, ServiceId.phpFpm)!.version, '8.3.6');
+    });
+
+    test('probe command guards names and prints whole lines', () {
+      final cmd = const ServiceDetectProbe().command(
+        HostFacts.undiscovered.copyWith(init: InitSystem.systemd),
+      );
+      expect(cmd, contains('php-fpm|php-fpm[0-9]*) ;; *) continue ;; esac'));
+      expect(cmd, contains(r"printf 'phpFpm:%s %s\n'"));
+    });
+
     test('probe command lists the fpm binaries and their versions', () {
       final cmd = const ServiceDetectProbe().command(
         HostFacts.undiscovered.copyWith(init: InitSystem.systemd),

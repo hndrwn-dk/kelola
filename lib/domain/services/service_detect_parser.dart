@@ -198,8 +198,17 @@ ServiceId? _idForUnit(String unit, {required bool isMaria}) {
   return candidates.first;
 }
 
-bool _matchesUnit(ServiceDescriptor d, String unit) =>
-    d.matchesSystemdUnit(unit) || d.matchesOpenrcService(unit);
+/// systemd names end in `.service`; OpenRC service names never do, so a
+/// glob in `openrcServices` cannot claim a systemd unit (an exporter unit).
+bool _matchesUnit(ServiceDescriptor d, String unit) {
+  if (unit.endsWith('.service')) {
+    return d.matchesSystemdUnit(unit);
+  }
+  if (d.id == ServiceId.phpFpm && !isPhpFpmBinaryName(unit)) {
+    return false;
+  }
+  return d.matchesOpenrcService(unit);
+}
 
 final _openrcLine = RegExp(
   r'^\s*([A-Za-z0-9_.@+-]+)\s+\[\s*([A-Za-z]+)\b[^\]]*\]',
