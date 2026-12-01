@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/data/services/service_lens_store.dart';
+import 'package:kelola/domain/services/lens_memo.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/providers.dart';
@@ -112,4 +113,119 @@ void main() {
       await forgetServiceLens(Future.error(StateError('no dir')), 'h1');
     },
   );
+
+  group('lens memo', () {
+    late File memoFile;
+    setUp(() => memoFile = File('${dir.path}/service_lens_memo.json'));
+
+    LensMemo sample() => LensMemo(
+      dbAccess: const {
+        ServiceId.mariadb: DbAccess.denied,
+        ServiceId.postgres: DbAccess.plain,
+      },
+      apacheModPhp: true,
+      modPhpReadAt: DateTime.utc(2026, 11, 5, 8),
+    );
+
+    test('round-trips through the file', () async {
+      await ServiceLensStore(
+        file,
+        memoFile: memoFile,
+      ).updateMemo('h1', (_) => sample());
+      final back = await ServiceLensStore(
+        file,
+        memoFile: memoFile,
+      ).readMemo('h1');
+      expect(back!.dbAccess, {
+        ServiceId.mariadb: DbAccess.denied,
+        ServiceId.postgres: DbAccess.plain,
+      });
+      expect(back.apacheModPhp, isTrue);
+      expect(back.modPhpReadAt, DateTime.utc(2026, 11, 5, 8));
+      expect(await ServiceLensStore(file, memoFile: memoFile).readMemo('x'),
+          isNull);
+      final all = await ServiceLensStore(
+        file,
+        memoFile: memoFile,
+      ).readAllMemos();
+      expect(all.keys, ['h1']);
+    });
+
+    test('fromJson skips unknown ids and legs', () {
+      final m = LensMemo.fromJson({
+        'dbAccess': {
+          'mariadb': 'sudo',
+          'oracle': 'plain',
+          'postgres': 'telepathy',
+        },
+      });
+      expect(m!.dbAccess, {ServiceId.mariadb: DbAccess.sudo});
+      expect(LensMemo.fromJson('junk'), isNull);
+    });
+
+    test('corrupt memo reads as empty and detection is still read', () async {
+      final store = ServiceLensStore(file, memoFile: memoFile);
+      await store.write('h1', _det());
+      memoFile.writeAsStringSync('{not json');
+      expect(await store.readAllMemos(), isEmpty);
+      expect(await store.readMemo('h1'), isNull);
+      expect(await store.read('h1'), isNotNull);
+      await store.updateMemo('h1', (_) => sample());
+      expect((await store.readMemo('h1'))!.apacheModPhp, isTrue);
+    });
+
+    test('write(detection) does not touch the memo', () async {
+      final store = ServiceLensStore(file, memoFile: memoFile);
+      await store.updateMemo('h1', (_) => sample());
+      final before = memoFile.readAsStringSync();
+      await store.write('h1', _det());
+      expect(memoFile.readAsStringSync(), before);
+      expect((await store.readMemo('h1'))!.apacheModPhp, isTrue);
+    });
+
+    test('remove clears detection and memo', () async {
+      final store = ServiceLensStore(file, memoFile: memoFile);
+      await store.updateMemo('h1', (_) => sample());
+      await store.updateMemo('h2', (_) => sample());
+      await store.remove('h1');
+      expect(await store.readMemo('h1'), isNull);
+      expect(await store.readMemo('h2'), isNotNull);
+      // Memo-only host (no detection) is still cleared.
+      expect(await store.read('h1'), isNull);
+    });
+
+    test('concurrent updateMemo and write lose nothing', () async {
+      final store = ServiceLensStore(file, memoFile: memoFile);
+      await Future.wait([
+        for (var i = 0; i < 10; i++) ...[
+          store.write('h$i', _det()),
+          store.updateMemo(
+            'h$i',
+            (c) => c.copyWith(apacheModPhp: i.isEven),
+          ),
+          store.updateMemo(
+            'h$i',
+            (c) => c.copyWith(
+              dbAccess: {...c.dbAccess, ServiceId.mysql: DbAccess.sudo},
+            ),
+          ),
+        ],
+      ]);
+      final fresh = ServiceLensStore(file, memoFile: memoFile);
+      expect((await fresh.readAll()).length, 10);
+      final memos = await fresh.readAllMemos();
+      expect(memos.length, 10);
+      expect(memos['h2']!.apacheModPhp, isTrue);
+      expect(memos['h3']!.apacheModPhp, isFalse);
+      expect(memos['h3']!.dbAccess[ServiceId.mysql], DbAccess.sudo);
+    });
+
+    test('memory store keeps memos and remove clears them', () async {
+      final store = ServiceLensStore.memory();
+      await store.updateMemo('h1', (_) => sample());
+      expect((await store.readMemo('h1'))!.apacheModPhp, isTrue);
+      await forgetServiceLens(Future.value(store), 'h1');
+      expect(await store.readAllMemos(), isEmpty);
+    });
+  });
 }
