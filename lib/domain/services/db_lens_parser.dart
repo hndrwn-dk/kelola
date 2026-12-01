@@ -1,0 +1,471 @@
+import 'db_lens.dart';
+import 'db_lens_sql.dart';
+import 'lens_memo.dart';
+import 'service_catalog.dart';
+
+/// M53 §8: parses [DbLensProbe] output. Pure and total: everything here was
+/// printed by the host, and it never throws.
+///
+/// Output format:
+/// - `@leg=plain|sudo|nosudo|denied|container`, unprefixed, written by the
+///   script (first one wins);
+/// - `|text` host output, one line each: the client's rows, split into
+///   sections by the marker rows `kelola:<section>` that the SQL itself
+///   selects ([mysqlLensStatements], [postgresLensStatements]).
+///
+/// Host text cannot forge a section: a marker is a whole line, MySQL `-B`
+/// escapes line breaks and tabs inside values, PostgreSQL text goes through
+/// `translate`, and every data row has more than one column. MySQL prints
+/// each marker twice (header and row); the repeat is skipped. A marker seen
+/// again later ends that section instead of reopening it.
+
+const _maxRowsPerSection = 500;
+const _maxLineLength = 8192;
+const _maxSessions = 50;
+const _maxSizes = 10;
+const _maxQuery = 120;
+const _maxName = 128;
+
+DbLens parseDbLens(
+  String stdout, {
+  required ServiceId id,
+  required DateTime now,
+  required String? unitState,
+}) {
+  try {
+    return _parse(stdout, id: id, now: now, unitState: unitState);
+  } catch (_) {
+    // Defensive only: the parser is written not to throw.
+    return DbLens(
+      id: id,
+      readAt: now,
+      unitState: unitState,
+      sectionErrors: _all(dbNotRead),
+    );
+  }
+}
+
+Map<DbLensSection, String> _all(String copy) => {
+  for (final s in DbLensSection.values) s: copy,
+};
+
+DbLens _parse(
+  String stdout, {
+  required ServiceId id,
+  required DateTime now,
+  required String? unitState,
+}) {
+  final pg = id == ServiceId.postgres;
+  final names = {
+    for (final s in pg ? postgresLensStatements : mysqlLensStatements)
+      s.section,
+  };
+
+  String? legRaw;
+  final sections = <String, List<String>>{};
+  List<String>? cur;
+  String? curName;
+  for (final raw in stdout.split('\n')) {
+    var line = raw.endsWith('\r') ? raw.substring(0, raw.length - 1) : raw;
+    if (line.startsWith('|')) {
+      line = line.substring(1);
+      if (line.startsWith('kelola:') && names.contains(line.substring(7))) {
+        final name = line.substring(7);
+        // MySQL -B: the column header repeats the marker.
+        if (curName == name && cur != null && cur.isEmpty) continue;
+        if (sections.containsKey(name)) {
+          cur = null;
+          curName = null;
+          continue;
+        }
+        cur = sections[name] = <String>[];
+        curName = name;
+        continue;
+      }
+      if (cur != null && cur.length < _maxRowsPerSection) {
+        cur.add(
+          line.length > _maxLineLength
+              ? line.substring(0, _maxLineLength)
+              : line,
+        );
+      }
+      continue;
+    }
+    if (legRaw == null && line.startsWith('@leg=')) legRaw = line.substring(5);
+    // Anything else (stderr noise, a cut line) is ignored.
+  }
+
+  switch (legRaw) {
+    case 'container':
+      return DbLens(
+        id: id,
+        readAt: now,
+        unitState: unitState,
+        sectionErrors: _all(dbInContainer),
+      );
+    case 'denied' || 'nosudo':
+      return DbLens(
+        id: id,
+        readAt: now,
+        leg: DbAccess.denied,
+        unitState: unitState,
+        sectionErrors: _all(dbNeedsAccess),
+      );
+    case 'plain' || 'sudo':
+      final leg = legRaw == 'plain' ? DbAccess.plain : DbAccess.sudo;
+      return pg
+          ? _postgres(sections, id, now, unitState, leg)
+          : _mysql(sections, id, now, unitState, leg);
+    default:
+      return DbLens(
+        id: id,
+        readAt: now,
+        unitState: unitState,
+        sectionErrors: _all(dbNotRead),
+      );
+  }
+}
+
+// ---------------------------------------------------------------- MySQL
+
+/// Rows of a `-B` section with headers, keyed by lower-case column name;
+/// `NULL` reads as null. null when the marker never arrived.
+List<Map<String, String?>>? _mysqlRows(
+  Map<String, List<String>> sections,
+  String name,
+) {
+  final lines = sections[name];
+  if (lines == null) return null;
+  if (lines.isEmpty) return const [];
+  final header = [for (final h in lines.first.split('\t')) h.toLowerCase()];
+  final rows = <Map<String, String?>>[];
+  for (final l in lines.skip(1)) {
+    final cols = l.split('\t');
+    if (cols.length != header.length) continue;
+    rows.add({
+      for (var i = 0; i < cols.length; i++)
+        header[i]: cols[i] == 'NULL' ? null : cols[i],
+    });
+  }
+  return rows;
+}
+
+/// `SHOW ... STATUS / VARIABLES` rows as lower-case name -> value.
+Map<String, String> _mysqlVars(List<Map<String, String?>>? rows) => {
+  for (final r in rows ?? const <Map<String, String?>>[])
+    if (r['variable_name'] case final n?) n.toLowerCase(): ?r['value'],
+};
+
+/// Undoes `-B` escaping for display: line breaks and tabs become spaces.
+String _mysqlUnescape(String s) {
+  if (!s.contains(r'\')) return s;
+  final b = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    final ch = s[i];
+    if (ch == r'\' && i + 1 < s.length) {
+      final n = s[++i];
+      b.write(switch (n) {
+        'n' || 't' || 'r' => ' ',
+        '0' => '',
+        _ => n,
+      });
+    } else {
+      b.write(ch);
+    }
+  }
+  return b.toString();
+}
+
+DbLens _mysql(
+  Map<String, List<String>> sections,
+  ServiceId id,
+  DateTime now,
+  String? unitState,
+  DbAccess leg,
+) {
+  final errors = <DbLensSection, String>{};
+
+  final versionRows = _mysqlRows(sections, 'version');
+  final version = _text(versionRows?.firstOrNull?['version()'], 200);
+  if (version == null) {
+    errors[DbLensSection.version] =
+        versionRows == null ? dbNotRead : dbNotAvailable;
+  }
+
+  final statusRows = _mysqlRows(sections, 'status');
+  final varsRows = _mysqlRows(sections, 'vars');
+  final status = _mysqlVars(statusRows);
+  final vars = _mysqlVars(varsRows);
+
+  final uptimeS = _count(status['uptime']);
+  final connections = _count(status['threads_connected']);
+  final maxConnections = _count(vars['max_connections']);
+  if (connections == null || maxConnections == null) {
+    errors[DbLensSection.connections] =
+        statusRows == null || varsRows == null ? dbNotRead : dbNotAvailable;
+  }
+  final readOnly = switch (vars['read_only']?.toUpperCase()) {
+    'ON' || '1' => true,
+    'OFF' || '0' => false,
+    _ => null,
+  };
+
+  final requests = _count(status['innodb_buffer_pool_read_requests']);
+  final reads = _count(status['innodb_buffer_pool_reads']);
+  int? hit;
+  int? miss;
+  if (requests != null && reads != null) {
+    miss = reads;
+    hit = requests > reads ? requests - reads : 0;
+  } else {
+    errors[DbLensSection.cache] = statusRows == null ? dbNotRead : dbNotAvailable;
+  }
+
+  final procRows = _mysqlRows(sections, 'processlist');
+  if (procRows == null) errors[DbLensSection.sessions] = dbNotRead;
+  final sessions = <DbSession>[];
+  for (final r in procRows ?? const <Map<String, String?>>[]) {
+    if (sessions.length >= _maxSessions) break;
+    final sid = _count(r['id']);
+    if (sid == null) continue;
+    final q = r['left(info,120)'];
+    sessions.add(
+      DbSession(
+        id: sid,
+        user: _text(r['user'], _maxName),
+        db: _text(r['db'], _maxName),
+        command: _text(r['command'], _maxName),
+        time: Duration(seconds: _count(r['time']) ?? 0),
+        state: _text(r['state'], _maxName),
+        query: q == null ? null : _text(_mysqlUnescape(q), _maxQuery),
+      ),
+    );
+  }
+
+  final replicaRows = _mysqlRows(sections, 'replica');
+  final slaveRows = _mysqlRows(sections, 'slave');
+  final repRow = (replicaRows?.isNotEmpty ?? false)
+      ? replicaRows!.first
+      : (slaveRows?.isNotEmpty ?? false)
+      ? slaveRows!.first
+      : null;
+  DbReplica? replica;
+  if (repRow != null) {
+    bool? yes(String a, String b) {
+      final v = repRow[a] ?? repRow[b];
+      return v == null ? null : v == 'Yes';
+    }
+
+    final hasIo =
+        repRow.containsKey('replica_io_running') ||
+        repRow.containsKey('slave_io_running');
+    final hasSql =
+        repRow.containsKey('replica_sql_running') ||
+        repRow.containsKey('slave_sql_running');
+    replica = DbReplica(
+      ioRunning: hasIo ? (yes('replica_io_running', 'slave_io_running') ?? false) : null,
+      sqlRunning: hasSql
+          ? (yes('replica_sql_running', 'slave_sql_running') ?? false)
+          : null,
+      lagSeconds: _count(
+        repRow['seconds_behind_source'] ?? repRow['seconds_behind_master'],
+      ),
+    );
+  } else if (slaveRows == null) {
+    // The stream ended before the fallback ran: whether this is a replica
+    // is unknown.
+    errors[DbLensSection.replication] = dbNotRead;
+  }
+
+  final sizesRows = _mysqlRows(sections, 'sizes');
+  if (sizesRows == null) errors[DbLensSection.sizes] = dbNotRead;
+  final sizes = _topSizes([
+    for (final r in sizesRows ?? const <Map<String, String?>>[])
+      if (_text(r['name'], _maxName) case final n?)
+        if (_count(r['bytes']) case final b?) (name: n, bytes: b),
+  ]);
+
+  return DbLens(
+    id: id,
+    readAt: now,
+    leg: leg,
+    unitState: unitState,
+    version: version,
+    uptime: uptimeS == null ? null : Duration(seconds: uptimeS),
+    connections: connections,
+    maxConnections: maxConnections,
+    readOnly: readOnly,
+    sessions: sessions,
+    replica: replica,
+    sizes: sizes,
+    hitReads: hit,
+    missReads: miss,
+    sectionErrors: errors,
+  );
+}
+
+// ----------------------------------------------------------- PostgreSQL
+
+/// `-A -t` rows of [n] `|`-separated fields. With [lastFree], the last field
+/// takes the rest of the line (it may hold `|`). null when the marker never
+/// arrived.
+List<List<String>>? _pgRows(
+  Map<String, List<String>> sections,
+  String name,
+  int n, {
+  bool lastFree = false,
+}) {
+  final lines = sections[name];
+  if (lines == null) return null;
+  final rows = <List<String>>[];
+  for (final l in lines) {
+    final parts = <String>[];
+    var start = 0;
+    while (parts.length < n - 1) {
+      final i = l.indexOf('|', start);
+      if (i < 0) break;
+      parts.add(l.substring(start, i));
+      start = i + 1;
+    }
+    if (parts.length != n - 1) continue;
+    final last = l.substring(start);
+    if (!lastFree && last.contains('|')) continue;
+    parts.add(last);
+    rows.add(parts);
+  }
+  return rows;
+}
+
+DbLens _postgres(
+  Map<String, List<String>> sections,
+  ServiceId id,
+  DateTime now,
+  String? unitState,
+  DbAccess leg,
+) {
+  final errors = <DbLensSection, String>{};
+
+  final versionLines = sections['version'];
+  final version = _text(versionLines?.firstOrNull, 200);
+  if (version == null) {
+    errors[DbLensSection.version] =
+        versionLines == null ? dbNotRead : dbNotAvailable;
+  }
+
+  final startRows = _pgRows(sections, 'start', 1);
+  final uptimeS = _count(startRows?.firstOrNull?.first);
+
+  final connRows = _pgRows(sections, 'conns', 2);
+  final conn = connRows?.firstOrNull;
+  final connections = _count(conn?[0]);
+  final maxConnections = _count(conn?[1]);
+  if (connections == null || maxConnections == null) {
+    errors[DbLensSection.connections] =
+        connRows == null ? dbNotRead : dbNotAvailable;
+  }
+
+  final actRows = _pgRows(sections, 'activity', 6, lastFree: true);
+  if (actRows == null) errors[DbLensSection.sessions] = dbNotRead;
+  final sessions = <DbSession>[];
+  for (final r in actRows ?? const <List<String>>[]) {
+    if (sessions.length >= _maxSessions) break;
+    final pid = _count(r[0]);
+    if (pid == null) continue;
+    sessions.add(
+      DbSession(
+        id: pid,
+        user: _text(r[1], _maxName),
+        db: _text(r[2], _maxName),
+        time: Duration(seconds: _count(r[4]) ?? 0),
+        state: _text(r[3], _maxName),
+        query: _text(r[5], _maxQuery),
+      ),
+    );
+  }
+
+  final replRows = _pgRows(sections, 'replication', 2);
+  final downstream = _count(replRows?.firstOrNull?[0]);
+
+  final recRows = _pgRows(sections, 'recovery', 3);
+  final rec = recRows?.firstOrNull;
+  final inRecovery = switch (rec?[0]) {
+    't' => true,
+    'f' => false,
+    _ => null,
+  };
+  DbReplica? replica;
+  if (inRecovery == true) {
+    final receivers = _count(rec![2]);
+    replica = DbReplica(
+      isStandby: true,
+      lagSeconds: _count(rec[1]),
+      walReceiver: receivers == null ? null : receivers > 0,
+    );
+  }
+  if (inRecovery == null) {
+    errors[DbLensSection.replication] =
+        recRows == null ? dbNotRead : dbNotAvailable;
+  }
+
+  final sizesRows = _pgRows(sections, 'sizes', 2);
+  if (sizesRows == null) errors[DbLensSection.sizes] = dbNotRead;
+  final sizes = _topSizes([
+    for (final r in sizesRows ?? const <List<String>>[])
+      if (_text(r[0], _maxName) case final n?)
+        if (_count(r[1]) case final b?) (name: n, bytes: b),
+  ]);
+
+  final statRows = _pgRows(sections, 'dbstat', 3);
+  final stat = statRows?.firstOrNull;
+  final hit = _count(stat?[0]);
+  final miss = _count(stat?[1]);
+  if (hit == null || miss == null) {
+    errors[DbLensSection.cache] = statRows == null ? dbNotRead : dbNotAvailable;
+  }
+
+  return DbLens(
+    id: id,
+    readAt: now,
+    leg: leg,
+    unitState: unitState,
+    version: version,
+    uptime: uptimeS == null ? null : Duration(seconds: uptimeS),
+    connections: connections,
+    maxConnections: maxConnections,
+    inRecovery: inRecovery,
+    sessions: sessions,
+    replica: replica,
+    downstreamReplicas: downstream,
+    sizes: sizes,
+    hitReads: hit,
+    missReads: miss,
+    deadlocks: _count(stat?[2]),
+    sectionErrors: errors,
+  );
+}
+
+// --------------------------------------------------------------- shared
+
+/// A non-negative integer, else null (junk, overflow, negative).
+int? _count(String? s) {
+  if (s == null) return null;
+  final t = s.trim();
+  if (t.isEmpty || t.length > 19) return null;
+  final v = int.tryParse(t);
+  return v == null || v < 0 ? null : v;
+}
+
+/// Trimmed and capped; empty reads as null.
+String? _text(String? s, int max) {
+  if (s == null) return null;
+  final t = s.trim();
+  if (t.isEmpty) return null;
+  return t.length > max ? t.substring(0, max) : t;
+}
+
+List<({String name, int bytes})> _topSizes(
+  List<({String name, int bytes})> all,
+) {
+  final sorted = [...all]..sort((a, b) => b.bytes.compareTo(a.bytes));
+  return sorted.take(_maxSizes).toList();
+}

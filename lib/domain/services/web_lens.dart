@@ -2,6 +2,10 @@ import 'package:kelola/design/kelola_theme.dart';
 
 import 'service_catalog.dart';
 
+/// M53: other lens models take [HealthStatus] from here, so this file stays
+/// the only domain file that names the design layer.
+export 'package:kelola/design/kelola_theme.dart' show HealthStatus;
+
 /// M52: web lens data model (nginx and Apache httpd), with the §5c severity
 /// table in [WebLens.findings].
 

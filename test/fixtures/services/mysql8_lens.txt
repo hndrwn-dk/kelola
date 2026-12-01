@@ -1,0 +1,40 @@
+@leg=sudo
+|kelola:version
+|kelola:version
+|VERSION()
+|8.0.40-0ubuntu0.24.04.1
+|kelola:status
+|kelola:status
+|Variable_name	Value
+|Aborted_connects	0
+|Innodb_buffer_pool_read_requests	5000000
+|Innodb_buffer_pool_reads	1000000
+|Questions	50211
+|Slow_queries	0
+|Threads_connected	140
+|Threads_running	2
+|Uptime	7200
+|kelola:vars
+|kelola:vars
+|Variable_name	Value
+|max_connections	151
+|read_only	ON
+|kelola:processlist
+|kelola:processlist
+|ID	USER	DB	COMMAND	TIME	STATE	LEFT(INFO,120)
+|14	system user	NULL	Connect	7100	Waiting for source to send event	NULL
+|15	system user	NULL	Query	1	Replica has read all relay log; waiting for more updates	NULL
+|kelola:replica
+|kelola:replica
+|Replica_IO_State	Source_Host	Source_User	Source_Port	Replica_IO_Running	Replica_SQL_Running	Last_Errno	Last_Error	Seconds_Behind_Source	Last_IO_Error	Last_SQL_Error
+|Waiting for source to send event	10.0.0.5	repl	3306	Yes	Yes	0		45		
+|kelola:slave
+|kelola:slave
+|Slave_IO_State	Master_Host	Master_User	Master_Port	Slave_IO_Running	Slave_SQL_Running	Last_Errno	Last_Error	Seconds_Behind_Master	Last_IO_Error	Last_SQL_Error
+|Waiting for source to send event	10.0.0.5	repl	3306	Yes	Yes	0		45		
+|kelola:sizes
+|kelola:sizes
+|name	bytes
+|app	1073741824
+|mysql	2621440
+|sys	16384

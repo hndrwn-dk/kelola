@@ -1,0 +1,22 @@
+@leg=sudo
+|kelola:version
+|16.4 (Debian 16.4-1.pgdg120+1)
+|kelola:start
+|1209600
+|kelola:conns
+|42|151
+|kelola:activity
+|48211|shop|shop_prod|active|615|SELECT o.id FROM orders o WHERE o.note LIKE '%a|b%' AND o.status = 'open'
+|48230|report|shop_prod|idle in transaction|45|BEGIN
+|48240|app|shop_prod|active|2|UPDATE carts SET touched_at = now() WHERE id = 1
+|kelola:replication
+|2|1
+|kelola:recovery
+|f||0
+|kelola:sizes
+|shop_prod|5368709120
+|postgres|7631663
+|template1|7631663
+|template0|7414319
+|kelola:dbstat
+|99234123|812345|3

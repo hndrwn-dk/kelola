@@ -1,0 +1,154 @@
+import 'package:kelola/domain/facts/host_facts.dart';
+import 'package:kelola/domain/probes/probe.dart';
+import 'package:kelola/domain/probes/web_lens_probe.dart';
+import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/db_lens_parser.dart';
+import 'package:kelola/domain/services/db_lens_sql.dart';
+import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/units/shell_quote.dart';
+
+/// Client binary names for [id], in preference order; the first is also the
+/// bare-name fallback. MariaDB hosts may ship only `mysql` (RF1).
+List<String> dbClientNames(ServiceId id) => switch (id) {
+  ServiceId.mariadb => const ['mariadb', 'mysql'],
+  ServiceId.postgres => const ['psql'],
+  _ => const ['mysql'],
+};
+
+/// The client the lens runs for [id]: the first detected binary whose path
+/// is safe and really names that binary, else the bare name (a constant).
+String dbLensClient(ServiceId id, Map<String, String> binaries) {
+  final names = dbClientNames(id);
+  return safeWebBinary(binaries, names) ?? names.first;
+}
+
+/// The exact argv after `sudo -n` (MySQL) or `sudo -n -u postgres`
+/// (PostgreSQL). The plain leg runs the same argv; the sudo grant lines
+/// (Decision 2) are built from it, so it must stay byte-identical.
+///
+/// MySQL: one `-e` holding every statement, each preceded by its marker row
+/// `SELECT 'kelola:<section>'`, joined with `; `. `--force` keeps going past
+/// a statement the server lacks; `-B` keeps headers and escapes line breaks.
+///
+/// PostgreSQL: a `-c` marker row before every statement's `-c`. No
+/// `ON_ERROR_STOP`, so one failing statement is a section error only.
+List<String> dbClientArgv(DbEngine e, String client) => switch (e) {
+  DbEngine.mysqlFamily => [
+    client,
+    '--force',
+    '-B',
+    '--connect-timeout=5',
+    '-e',
+    mysqlLensStatements
+        .map((s) => "SELECT 'kelola:${s.section}'; ${s.sql}")
+        .join('; '),
+  ],
+  DbEngine.postgres => [
+    client,
+    '-X',
+    '-A',
+    '-t',
+    '-q',
+    '-d',
+    'postgres',
+    for (final s in postgresLensStatements) ...[
+      '-c',
+      "SELECT 'kelola:${s.section}'",
+      '-c',
+      s.sql,
+    ],
+  ],
+};
+
+/// M53 §8: one read-only exec behind the MariaDB / MySQL / PostgreSQL lens.
+/// No stored password, ever: the plain client first (`~/.my.cnf`,
+/// `~/.pgpass`, peer / unix_socket auth), then, only when [allowSudo], the
+/// same argv under `sudo -n` (`sudo -n -u postgres` for PostgreSQL).
+///
+/// The host is untrusted: the client path came from its output and is used
+/// only after [isSafeWebBinaryPath], then single-quoted. Everything else in
+/// the command is constant text. Host output gets the `|` prefix; the
+/// script's own `@leg=` line does not. See [parseDbLens].
+class DbLensProbe extends Probe<DbLens> {
+  const DbLensProbe({
+    required this.id,
+    required this.binaries,
+    required this.allowSudo,
+    this.inContainer = false,
+    this.unitState,
+  });
+
+  /// [ServiceId.mariadb], [ServiceId.mysql] or [ServiceId.postgres].
+  final ServiceId id;
+
+  /// Binary name -> absolute path, as detected on the host.
+  final Map<String, String> binaries;
+
+  /// Whether the `sudo -n` leg may run. False: no `sudo` in the command.
+  final bool allowSudo;
+
+  /// The service runs in a container: no lens yet (Decision 6).
+  final bool inContainer;
+
+  /// The unit's state from detection, for the §8d severity.
+  final String? unitState;
+
+  bool get _pg => id == ServiceId.postgres;
+
+  @override
+  String get auditTitle => switch (id) {
+    ServiceId.mariadb => 'Read MariaDB',
+    ServiceId.postgres => 'Read PostgreSQL',
+    _ => 'Read MySQL',
+  };
+
+  @override
+  bool get needsSudo => false;
+
+  @override
+  RiskLevel get risk => RiskLevel.read;
+
+  @override
+  Duration get timeout => const Duration(seconds: 20);
+
+  @override
+  String command(HostFacts facts) {
+    if (inContainer) return 'echo @leg=container';
+    final client = dbLensClient(id, binaries);
+    final engine = _pg ? DbEngine.postgres : DbEngine.mysqlFamily;
+    final args = dbClientArgv(engine, client)
+        .skip(1)
+        .map(shellSingleQuote)
+        .join(' ');
+    final run = '"\$C" $args';
+    final sudo = _pg ? 'sudo -n -u postgres $run' : 'sudo -n $run';
+    return [
+      webSbinPathLine,
+      'export LC_ALL=C',
+      webOutShellFn,
+      'C=${shellSingleQuote(client)}',
+      // Plain leg: the login's own client config or socket auth.
+      'o=\$($run 2>/dev/null </dev/null)',
+      r'case "$o" in *kelola:version*) echo @leg=plain; out "$o" ;;',
+      if (allowSudo) ...[
+        '*) o=\$($sudo 2>/dev/null </dev/null)',
+        r'  case "$o" in *kelola:version*) echo @leg=sudo; out "$o" ;;',
+        // No version: sudo refused, or it ran and the server said no. Only
+        // sudo's own lines tell which, so the failed call runs once more for
+        // its stderr alone.
+        '  *) e=\$($sudo 2>&1 >/dev/null </dev/null); r=\$?',
+        '    if ${webSudoRefusedCondition('r', 'e')}; then echo @leg=nosudo; '
+            'else echo @leg=denied; fi ;;',
+        '  esac ;;',
+      ] else
+        '*) echo @leg=denied ;;',
+      'esac',
+      'true',
+    ].join('\n');
+  }
+
+  @override
+  DbLens parse(String stdout, String stderr, int exitCode) =>
+      parseDbLens(stdout, id: id, now: DateTime.now(), unitState: unitState);
+}

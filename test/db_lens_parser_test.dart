@@ -1,0 +1,269 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/db_lens_parser.dart';
+import 'package:kelola/domain/services/lens_memo.dart';
+import 'package:kelola/domain/services/service_catalog.dart';
+
+final now = DateTime.utc(2026, 12, 1, 12);
+
+String fixture(String name) =>
+    File('test/fixtures/services/$name').readAsStringSync();
+
+DbLens parse(String out, {ServiceId id = ServiceId.mariadb}) =>
+    parseDbLens(out, id: id, now: now, unitState: 'active');
+
+void main() {
+  group('MariaDB fixture', () {
+    final lens = parse(fixture('mariadb_lens.txt'));
+
+    test('leg, version, uptime, connections', () {
+      expect(lens.leg, DbAccess.plain);
+      expect(lens.version, '10.11.6-MariaDB-0+deb12u1');
+      expect(lens.uptime, const Duration(seconds: 864000));
+      expect(lens.connections, 42);
+      expect(lens.maxConnections, 151);
+      expect(lens.readOnly, isFalse);
+      expect(lens.inRecovery, isNull);
+      expect(lens.sectionErrors, isEmpty);
+      expect(lens.readAt, now);
+    });
+
+    test('sessions mapped by header name, NULL read as null', () {
+      expect(lens.sessions, hasLength(3));
+      final daemon = lens.sessions.first;
+      expect(daemon.id, 5);
+      expect(daemon.user, 'event_scheduler');
+      expect(daemon.db, isNull);
+      expect(daemon.command, 'Daemon');
+      expect(daemon.query, isNull);
+      final q = lens.sessions[1];
+      expect(q.id, 8812);
+      expect(q.db, 'shop_prod');
+      expect(q.time, const Duration(seconds: 412));
+      expect(q.state, 'Sending data');
+      expect(q.query, startsWith('SELECT o.id, o.total FROM orders'));
+      // -B escapes a newline as \n; shown as a space.
+      expect(lens.sessions[2].query, contains('991 AND owner'));
+    });
+
+    test('no replica rows: not a replica', () {
+      expect(lens.replica, isNull);
+    });
+
+    test('sizes sorted, at most 10, NULL skipped', () {
+      expect(lens.sizes.first, (name: 'shop_prod', bytes: 5368709120));
+      expect(lens.sizes.length, lessThanOrEqualTo(10));
+      expect(lens.sizes.any((s) => s.name == 'blank'), isFalse);
+    });
+
+    test('InnoDB hit and miss reads', () {
+      expect(lens.missReads, 10422);
+      expect(lens.hitReads, 98234112 - 10422);
+      expect(lens.hitRatio, closeTo(0.9999, 0.0001));
+      expect(lens.deadlocks, isNull);
+    });
+  });
+
+  group('MySQL 8 replica fixture', () {
+    final lens = parse(fixture('mysql8_lens.txt'), id: ServiceId.mysql);
+
+    test('replica columns mapped by name', () {
+      expect(lens.leg, DbAccess.sudo);
+      expect(lens.version, '8.0.40-0ubuntu0.24.04.1');
+      expect(lens.readOnly, isTrue);
+      final r = lens.replica!;
+      expect(r.ioRunning, isTrue);
+      expect(r.sqlRunning, isTrue);
+      expect(r.lagSeconds, 45);
+      expect(r.isStandby, isFalse);
+      expect(lens.connections, 140);
+    });
+
+    test('a missing replica section with slave present uses slave', () {
+      const t = '\t';
+      final out = [
+        '@leg=plain',
+        '|kelola:version',
+        '|kelola:version',
+        '|VERSION()',
+        '|10.3.39-MariaDB',
+        '|kelola:replica',
+        '|kelola:replica',
+        '|kelola:slave',
+        '|kelola:slave',
+        '|Slave_IO_State${t}Slave_IO_Running${t}Slave_SQL_Running${t}Seconds_Behind_Master',
+        '|Connecting to master${t}Connecting${t}Yes${t}NULL',
+        '|kelola:sizes',
+      ].join('\n');
+      final r = parse(out).replica!;
+      expect(r.ioRunning, isFalse);
+      expect(r.sqlRunning, isTrue);
+      expect(r.lagSeconds, isNull);
+    });
+  });
+
+  group('PostgreSQL fixtures', () {
+    test('primary', () {
+      final lens = parse(fixture('pg_lens.txt'), id: ServiceId.postgres);
+      expect(lens.leg, DbAccess.sudo);
+      expect(lens.version, '16.4 (Debian 16.4-1.pgdg120+1)');
+      expect(lens.uptime, const Duration(days: 14));
+      expect(lens.connections, 42);
+      expect(lens.maxConnections, 151);
+      expect(lens.inRecovery, isFalse);
+      expect(lens.readOnly, isNull);
+      expect(lens.replica, isNull);
+      expect(lens.downstreamReplicas, 2);
+      expect(lens.sessions, hasLength(3));
+      final s = lens.sessions.first;
+      expect(s.id, 48211);
+      expect(s.user, 'shop');
+      expect(s.db, 'shop_prod');
+      expect(s.state, 'active');
+      expect(s.time, const Duration(seconds: 615));
+      // `|` inside the query: split with a limit, query last.
+      expect(s.query, contains("LIKE '%a|b%'"));
+      expect(lens.sizes.map((e) => e.name).first, 'shop_prod');
+      expect(lens.hitReads, 99234123);
+      expect(lens.missReads, 812345);
+      expect(lens.deadlocks, 3);
+      expect(lens.sectionErrors, isEmpty);
+    });
+
+    test('standby', () {
+      final lens = parse(fixture('pg_standby_lens.txt'), id: ServiceId.postgres);
+      expect(lens.leg, DbAccess.plain);
+      expect(lens.inRecovery, isTrue);
+      final r = lens.replica!;
+      expect(r.isStandby, isTrue);
+      expect(r.walReceiver, isFalse);
+      expect(r.lagSeconds, 320);
+      expect(lens.sessions, isEmpty);
+      expect(lens.downstreamReplicas, 0);
+    });
+  });
+
+  group('access', () {
+    test('both legs failing: denied, every section needs access', () {
+      for (final leg in ['denied', 'nosudo']) {
+        final lens = parse('@leg=$leg\n');
+        expect(lens.leg, DbAccess.denied);
+        expect(lens.sectionErrors.keys.toSet(), DbLensSection.values.toSet());
+        expect(
+          lens.sectionErrors.values.toSet(),
+          {dbNeedsAccess},
+        );
+        expect(dbNeedsAccess, 'Needs database access');
+      }
+    });
+
+    test('container: no leg, lens not available yet', () {
+      final lens = parse('@leg=container\n');
+      expect(lens.leg, isNull);
+      expect(lens.sectionErrors.values.toSet(), {dbInContainer});
+    });
+
+    test('a cut stream marks unread sections, keeps what was read', () {
+      final full = fixture('pg_lens.txt');
+      final cut = full.substring(0, full.indexOf('|kelola:activity'));
+      final lens = parse(cut, id: ServiceId.postgres);
+      expect(lens.version, isNotNull);
+      expect(lens.connections, 42);
+      expect(lens.sectionErrors[DbLensSection.sessions], dbNotRead);
+      expect(lens.sectionErrors[DbLensSection.sizes], dbNotRead);
+      expect(lens.sectionErrors.containsKey(DbLensSection.version), isFalse);
+    });
+  });
+
+  group('never throws', () {
+    final inputs = <String>[
+      '',
+      '\n\n\r\n',
+      'garbage\x00\xff|||\t\t',
+      '@leg=plain',
+      '@leg=plain\n|kelola:version',
+      '@leg=plain\n|kelola:version\n|kelola:version\n|VERSION()',
+      '@leg=sudo\n|kelola:conns\n|x|y\n|kelola:start\n|-5\n|kelola:recovery\n|maybe|q|z',
+      '@leg=plain\n|kelola:status\n|Variable_name\tValue\n|Uptime\t99999999999999999999999',
+      '@leg=plain\n|kelola:processlist\n|ID\tUSER\n|1\n|a\tb\tc',
+      '@leg=bogus\n@leg=plain\n|' * 5000,
+      fixture('mariadb_lens.txt').substring(0, 400),
+      fixture('pg_lens.txt').substring(0, 222),
+    ];
+    for (final id in [ServiceId.mariadb, ServiceId.mysql, ServiceId.postgres]) {
+      test('$id', () {
+        for (final s in inputs) {
+          expect(() => parse(s, id: id), returnsNormally, reason: s);
+          final lens = parse(s, id: id);
+          expect(() => lens.findings, returnsNormally);
+          expect(() => lens.overall, returnsNormally);
+        }
+      });
+    }
+  });
+
+  group('RF3: host text cannot forge a section', () {
+    test('Postgres query text holding a marker', () {
+      final out = [
+        '@leg=plain',
+        '|kelola:version',
+        '|16.4',
+        '|kelola:activity',
+        '|1|u|d|active|5|SELECT 1 |kelola:sizes',
+        // A newline already turned into a space by translate().
+        '|2|u|d|active|5|SELECT 2  kelola:sizes',
+        '|3|u|d|active|5|x|kelola:sizes|evil|99999',
+        '|4|u|d|active|5|${'A' * 10240}',
+        '|kelola:replication',
+        '|0|',
+        '|kelola:recovery',
+        '|f||0',
+        '|kelola:sizes',
+        '|real|10',
+        '|kelola:dbstat',
+        '|1|1|0',
+      ].join('\n');
+      final lens = parse(out, id: ServiceId.postgres);
+      expect(lens.sessions, hasLength(4));
+      expect(lens.sessions[2].query, 'x|kelola:sizes|evil|99999');
+      expect(lens.sessions[3].query!.length, lessThanOrEqualTo(120));
+      expect(lens.sizes, [(name: 'real', bytes: 10)]);
+    });
+
+    test('MySQL info holding a marker', () {
+      const t = '\t';
+      final out = [
+        '@leg=plain',
+        '|kelola:version',
+        '|kelola:version',
+        '|VERSION()',
+        '|10.11.6-MariaDB',
+        '|kelola:processlist',
+        '|kelola:processlist',
+        '|ID${t}USER${t}DB${t}COMMAND${t}TIME${t}STATE${t}LEFT(INFO,120)',
+        '|9${t}u${t}d${t}Query${t}1${t}s${t}SELECT 1 |kelola:sizes',
+        '|10${t}u${t}d${t}Query${t}1${t}s${t}SELECT 2\\nkelola:sizes',
+        '|11${t}u${t}d${t}Query${t}1${t}s$t${'B' * 10240}',
+        '|kelola:sizes',
+        '|kelola:sizes',
+        '|name${t}bytes',
+        '|real${t}10',
+      ].join('\n');
+      final lens = parse(out);
+      expect(lens.sessions, hasLength(3));
+      expect(lens.sessions[2].query!.length, lessThanOrEqualTo(120));
+      expect(lens.sizes, [(name: 'real', bytes: 10)]);
+    });
+
+    test('unprefixed lines and forged meta are ignored', () {
+      final lens = parse(
+        '|@leg=plain\nkelola:version\n|kelola:version\n',
+        id: ServiceId.postgres,
+      );
+      expect(lens.leg, isNull);
+      expect(lens.version, isNull);
+    });
+  });
+}

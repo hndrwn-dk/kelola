@@ -1,0 +1,360 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kelola/domain/facts/host_facts.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
+import 'package:kelola/domain/probes/web_lens_probe.dart';
+import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/db_lens_sql.dart';
+import 'package:kelola/domain/services/lens_memo.dart';
+import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/units/shell_quote.dart';
+
+const facts = HostFacts.undiscovered;
+
+const _mariadbBins = {
+  'mariadbd': '/usr/sbin/mariadbd',
+  'mariadb': '/usr/bin/mariadb',
+};
+
+String cmd(
+  ServiceId id, {
+  Map<String, String> binaries = const {},
+  bool allowSudo = true,
+}) => DbLensProbe(id: id, binaries: binaries, allowSudo: allowSudo)
+    .command(facts);
+
+/// Every `sudo` invocation outside the refusal check (which names sudo in
+/// `command -v sudo` and its grep pattern).
+Iterable<String> sudoCalls(String c) => RegExp(r'(?<![\w@=-])sudo\b[^\n]*')
+    .allMatches(c.replaceAll(webSudoRefusedCondition('r', 'e'), ''))
+    .map((m) => m.group(0)!);
+
+void main() {
+  group('SQL constants', () {
+    final all = [
+      ...mysqlLensStatements,
+      ...postgresLensStatements,
+    ];
+
+    test('sections', () {
+      expect(mysqlLensStatements.map((s) => s.section), [
+        'version',
+        'status',
+        'vars',
+        'processlist',
+        'replica',
+        'slave',
+        'sizes',
+      ]);
+      expect(postgresLensStatements.map((s) => s.section), [
+        'version',
+        'start',
+        'conns',
+        'activity',
+        'replication',
+        'recovery',
+        'sizes',
+        'dbstat',
+      ]);
+    });
+
+    test('no shell, glob or sudoers wildcard characters, one statement each', () {
+      for (final s in all) {
+        for (final ch in ['*', '?', '[', ']', r'\', '!', '#', '"', ';']) {
+          expect(s.sql.contains(ch), isFalse, reason: '${s.section}: $ch');
+        }
+        expect(s.sql.contains('--'), isFalse, reason: s.section);
+        for (final tok in s.sql.split(RegExp(r'\s+'))) {
+          expect(tok.startsWith('-'), isFalse, reason: '${s.section}: $tok');
+        }
+      }
+    });
+
+    test('metadata only: every FROM is a catalog or stats view', () {
+      final from = RegExp(r'\bFROM\s+([A-Za-z_.]+)', caseSensitive: false);
+      for (final s in all) {
+        for (final m in from.allMatches(s.sql)) {
+          final t = m.group(1)!.toLowerCase();
+          expect(
+            t.startsWith('information_schema.') ||
+                t.startsWith('performance_schema.') ||
+                t.startsWith('pg_catalog.') ||
+                t.startsWith('pg_stat_'),
+            isTrue,
+            reason: '${s.section}: $t',
+          );
+        }
+      }
+    });
+
+    test('query text cut to 120 inside the SQL', () {
+      final pl = mysqlLensStatements.firstWhere((s) => s.section == 'processlist');
+      expect(pl.sql, contains('LEFT(INFO,120)'));
+      expect(pl.sql, contains('ID<>CONNECTION_ID()'));
+      final act = postgresLensStatements.firstWhere((s) => s.section == 'activity');
+      expect(act.sql, contains('translate(left(query,120),'));
+      expect(act.sql, contains('pid<>pg_backend_pid()'));
+      final sizes = postgresLensStatements.firstWhere((s) => s.section == 'sizes');
+      expect(sizes.sql, contains('pg_database_size(datname) FROM pg_stat_database'));
+      final dbstat = postgresLensStatements.firstWhere((s) => s.section == 'dbstat');
+      expect(dbstat.sql, contains('sum(blks_hit),sum(blks_read),sum(deadlocks)'));
+    });
+  });
+
+  group('dbClientArgv', () {
+    test('MySQL: one -e with marker rows joined by "; "', () {
+      final argv = dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb');
+      expect(argv.take(5), [
+        '/usr/bin/mariadb',
+        '--force',
+        '-B',
+        '--connect-timeout=5',
+        '-e',
+      ]);
+      expect(argv, hasLength(6));
+      expect(
+        argv.last,
+        mysqlLensStatements
+            .map((s) => "SELECT 'kelola:${s.section}'; ${s.sql}")
+            .join('; '),
+      );
+    });
+
+    test('PostgreSQL: a marker -c before every statement', () {
+      final argv = dbClientArgv(DbEngine.postgres, 'psql');
+      expect(argv.take(7), ['psql', '-X', '-A', '-t', '-q', '-d', 'postgres']);
+      expect(argv.skip(7).toList(), [
+        for (final s in postgresLensStatements) ...[
+          '-c',
+          "SELECT 'kelola:${s.section}'",
+          '-c',
+          s.sql,
+        ],
+      ]);
+      expect(argv.contains('ON_ERROR_STOP=1'), isFalse);
+    });
+  });
+
+  group('DbLensProbe', () {
+    test('read, no sudo flag, 20 s, audit titles', () {
+      const p = DbLensProbe(id: ServiceId.mariadb, binaries: {}, allowSudo: true);
+      expect(p.risk, RiskLevel.read);
+      expect(p.needsSudo, isFalse);
+      expect(p.timeout, const Duration(seconds: 20));
+      expect(p.auditTitle, 'Read MariaDB');
+      expect(
+        const DbLensProbe(id: ServiceId.mysql, binaries: {}, allowSudo: false)
+            .auditTitle,
+        'Read MySQL',
+      );
+      expect(
+        const DbLensProbe(id: ServiceId.postgres, binaries: {}, allowSudo: false)
+            .auditTitle,
+        'Read PostgreSQL',
+      );
+    });
+
+    test('RF2: allowSudo false has no sudo anywhere', () {
+      for (final id in [ServiceId.mariadb, ServiceId.mysql, ServiceId.postgres]) {
+        final c = cmd(id, binaries: _mariadbBins, allowSudo: false);
+        expect(c.contains('sudo'), isFalse, reason: '$id');
+        expect(c, contains('@leg=plain'));
+        expect(c, contains('@leg=denied'));
+        expect(c.contains('@leg=sudo'), isFalse);
+      }
+    });
+
+    test('allowSudo true: every sudo call is exactly sudo -n', () {
+      final c = cmd(ServiceId.mariadb, binaries: _mariadbBins);
+      final calls = sudoCalls(c).toList();
+      expect(calls, isNotEmpty);
+      for (final s in calls) {
+        expect(s, startsWith('sudo -n "\$C" '), reason: s);
+      }
+      expect(c, contains('@leg=sudo'));
+      expect(c, contains('@leg=nosudo'));
+      expect(c, contains(webSudoRefusedCondition('r', 'e')));
+    });
+
+    test('Postgres sudo runs as postgres', () {
+      final c = cmd(ServiceId.postgres, binaries: const {'psql': '/usr/bin/psql'});
+      final calls = sudoCalls(c).toList();
+      expect(calls, isNotEmpty);
+      for (final s in calls) {
+        expect(s, startsWith('sudo -n -u postgres "\$C" '), reason: s);
+      }
+      expect(c, contains("C='/usr/bin/psql'"));
+    });
+
+    test('the exact argv, single-quoted, on both legs', () {
+      final c = cmd(ServiceId.mariadb, binaries: _mariadbBins);
+      final args = dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb')
+          .skip(1)
+          .map(shellSingleQuote)
+          .join(' ');
+      expect(c, contains('"\$C" $args'));
+      expect(c, contains('sudo -n "\$C" $args'));
+      expect(c, contains("C='/usr/bin/mariadb'"));
+    });
+
+    test('host output gets the | prefix', () {
+      final c = cmd(ServiceId.mysql);
+      expect(c, contains(webOutShellFn));
+      expect(c, contains(r'out "$o"'));
+    });
+
+    test('an unsafe detected client falls back to the bare name', () {
+      for (final bad in [
+        '/usr/bin/mysql; reboot',
+        'mysql',
+        '/tmp/../usr/bin/mysql',
+        '/usr/bin/mysqldump',
+        "/usr/bin/my'sql",
+      ]) {
+        final c = cmd(ServiceId.mysql, binaries: {'mysql': bad});
+        expect(c, contains("C='mysql'"), reason: bad);
+        expect(c.contains(bad) && bad != 'mysql', isFalse, reason: bad);
+      }
+      expect(
+        cmd(ServiceId.postgres, binaries: const {'psql': '/x/../psql'}),
+        contains("C='psql'"),
+      );
+      expect(cmd(ServiceId.mariadb), contains("C='mariadb'"));
+    });
+
+    test('RF1: mysql only on a MariaDB host is the client', () {
+      final c = cmd(
+        ServiceId.mariadb,
+        binaries: const {
+          'mariadbd': '/usr/sbin/mariadbd',
+          'mysql': '/usr/bin/mysql',
+        },
+      );
+      expect(c, contains("C='/usr/bin/mysql'"));
+      expect(
+        dbLensClient(ServiceId.mariadb, const {'mysql': '/usr/bin/mysql'}),
+        '/usr/bin/mysql',
+      );
+      expect(dbLensClient(ServiceId.mariadb, _mariadbBins), '/usr/bin/mariadb');
+    });
+
+    // Runs the legs for real with a fake client and a fake sudo. Windows has
+    // no POSIX sh on PATH in CI.
+    group('legs in a shell', skip: Platform.isWindows, () {
+      late Directory dir;
+      setUp(() {
+        dir = Directory.systemTemp.createTempSync('kelola_db_lens');
+        void exe(String name, String body) {
+          final f = File('${dir.path}/$name')..writeAsStringSync(body);
+          Process.runSync('chmod', ['755', f.path]);
+        }
+
+        exe('sudo', r'''#!/bin/sh
+[ "$1" = -n ] || { echo "bare sudo" >&2; exit 1; }
+shift
+[ "$SUDO_MODE" = refuse ] && { echo "sudo: a password is required" >&2; exit 1; }
+[ "$1" = -u ] && shift 2
+FAKE_ROOT=1 exec "$@"
+''');
+        for (final client in ['mysql', 'psql']) {
+          exe(client, r'''#!/bin/sh
+printf '%s\n' "$@" > "$D/argv"
+if [ "$CLIENT_MODE" = ok ] || { [ "$CLIENT_MODE" = rootonly ] && [ -n "$FAKE_ROOT" ]; }; then
+  printf 'kelola:version\n10.11.6-MariaDB\n'; exit 0
+fi
+echo "ERROR 1045 (28000): Access denied" >&2; exit 1
+''');
+        }
+      });
+      tearDown(() => dir.deleteSync(recursive: true));
+
+      Future<DbLens> run(
+        ServiceId id, {
+        required String client,
+        String sudo = 'run',
+        bool allowSudo = true,
+      }) async {
+        final script = DbLensProbe(
+          id: id,
+          binaries: const {},
+          allowSudo: allowSudo,
+          unitState: 'active',
+        ).command(facts);
+        final r = await Process.run(
+          'sh',
+          ['-c', 'PATH="${dir.path}:\$PATH"; export PATH\n$script'],
+          environment: {
+            'D': dir.path,
+            'CLIENT_MODE': client,
+            'SUDO_MODE': sudo,
+          },
+        );
+        expect(r.exitCode, 0, reason: '${r.stderr}');
+        return DbLensProbe(
+          id: id,
+          binaries: const {},
+          allowSudo: allowSudo,
+          unitState: 'active',
+        ).parse(r.stdout as String, '', 0);
+      }
+
+      test('plain works: plain, with the exact argv', () async {
+        final l = await run(ServiceId.mysql, client: 'ok');
+        expect(l.leg, DbAccess.plain);
+        expect(l.version, '10.11.6-MariaDB');
+        expect(
+          File('${dir.path}/argv').readAsLinesSync(),
+          dbClientArgv(DbEngine.mysqlFamily, 'mysql').skip(1).toList(),
+        );
+      });
+
+      test('root only: sudo', () async {
+        final l = await run(ServiceId.mysql, client: 'rootonly');
+        expect(l.leg, DbAccess.sudo);
+        expect(l.version, '10.11.6-MariaDB');
+      });
+
+      test('postgres root only: sudo -u postgres, exact argv', () async {
+        final l = await run(ServiceId.postgres, client: 'rootonly');
+        expect(l.leg, DbAccess.sudo);
+        expect(
+          File('${dir.path}/argv').readAsLinesSync(),
+          dbClientArgv(DbEngine.postgres, 'psql').skip(1).toList(),
+        );
+      });
+
+      test('sudo refused: denied (nosudo)', () async {
+        final l = await run(ServiceId.mysql, client: 'rootonly', sudo: 'refuse');
+        expect(l.leg, DbAccess.denied);
+      });
+
+      test('server says no to both: denied', () async {
+        final l = await run(ServiceId.mysql, client: 'never');
+        expect(l.leg, DbAccess.denied);
+        expect(l.overall.name, 'warning');
+      });
+
+      test('allowSudo false never reaches sudo', () async {
+        final l = await run(
+          ServiceId.mysql,
+          client: 'rootonly',
+          allowSudo: false,
+        );
+        expect(l.leg, DbAccess.denied);
+      });
+    });
+
+    test('in a container: only a leg line', () {
+      const p = DbLensProbe(
+        id: ServiceId.postgres,
+        binaries: {},
+        allowSudo: true,
+        inContainer: true,
+      );
+      expect(p.command(facts), 'echo @leg=container');
+      expect(p.parse('@leg=container\n', '', 0).leg, isNull);
+    });
+  });
+}
