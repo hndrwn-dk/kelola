@@ -28,6 +28,7 @@ import 'package:kelola/domain/probes/probe_scope.dart';
 import 'package:kelola/domain/probes/service_detect_probe.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
+import 'package:kelola/domain/services/stack_label.dart';
 import 'package:kelola/domain/widget/home_widget_snapshot.dart';
 import 'package:kelola/presentation/screens/host_dashboard_screen.dart';
 import 'package:kelola/presentation/screens/web_lens_screen.dart';
@@ -61,6 +62,7 @@ Future<void> _pumpSection(
   DateTime? now,
   void Function(DetectedService)? onOpen,
   VoidCallback? onOpenContainers,
+  StackLabel? label,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -69,6 +71,7 @@ Future<void> _pumpSection(
         body: SingleChildScrollView(
           child: StackSection(
             detection: detection,
+            label: label,
             now: now ?? _readAt.add(const Duration(minutes: 2)),
             onOpen: onOpen ?? (_) {},
             onOpenContainers: onOpenContainers ?? () {},
@@ -107,20 +110,6 @@ void main() {
 
     testWidgets('no detection → no STACK label', (tester) async {
       await _pumpSection(tester, null);
-      expect(find.text('STACK'), findsNothing);
-      expect(find.byType(ToolTile), findsNothing);
-
-      // Nothing with a lens (a container mariadb has none yet): hidden too.
-      await _pumpSection(
-        tester,
-        _detection(const [
-          DetectedService(
-            id: ServiceId.mariadb,
-            state: ServiceState.running,
-            container: 'db',
-          ),
-        ]),
-      );
       expect(find.text('STACK'), findsNothing);
       expect(find.byType(ToolTile), findsNothing);
 
@@ -202,7 +191,23 @@ void main() {
       expect(tile.meta, '1 container');
     });
 
-    testWidgets('container service without lens not shown', (tester) async {
+    testWidgets('header carries the stack label when one is set',
+        (tester) async {
+      await _pumpSection(
+        tester,
+        _detection(const [_nginx]),
+        label: StackLabel.lemp,
+      );
+      expect(find.text('STACK · LEMP'), findsOneWidget);
+      expect(find.text('STACK'), findsNothing);
+
+      await _pumpSection(tester, _detection(const [_nginx]));
+      expect(find.text('STACK'), findsOneWidget);
+      expect(find.textContaining('LEMP'), findsNothing);
+    });
+
+    testWidgets('container service without lens gets a no-lens tile',
+        (tester) async {
       await _pumpSection(
         tester,
         _detection(const [
@@ -216,9 +221,86 @@ void main() {
         ]),
       );
       expect(find.text('STACK'), findsOneWidget);
+      final tiles = tester.widgetList<ToolTile>(find.byType(ToolTile)).toList();
+      expect(tiles, hasLength(2));
+      expect(tiles[0].label, 'MariaDB');
+      expect(tiles[0].meta, 'db · lens not available yet');
+      expect(tiles[0].status, isNull);
+      expect(tiles[1].label, 'nginx');
+    });
+
+    testWidgets('a lone no-lens container tile still shows STACK',
+        (tester) async {
+      await _pumpSection(
+        tester,
+        _detection(const [
+          DetectedService(
+            id: ServiceId.mariadb,
+            state: ServiceState.running,
+            container: 'db',
+          ),
+        ]),
+      );
+      expect(find.text('STACK'), findsOneWidget);
       expect(find.byType(ToolTile), findsOneWidget);
-      expect(find.text('MariaDB'), findsNothing);
-      expect(find.text('nginx'), findsOneWidget);
+    });
+
+    testWidgets('failed no-lens container tile is failed; stopped collapses',
+        (tester) async {
+      await _pumpSection(
+        tester,
+        _detection(const [
+          DetectedService(
+            id: ServiceId.postgres,
+            state: ServiceState.failed,
+            container: 'pg',
+          ),
+          DetectedService(
+            id: ServiceId.mysql,
+            state: ServiceState.stopped,
+            container: 'old-mysql',
+          ),
+        ]),
+      );
+      final tiles = tester.widgetList<ToolTile>(find.byType(ToolTile)).toList();
+      expect(tiles, hasLength(2));
+      expect(tiles[0].meta, 'pg · lens not available yet');
+      expect(tiles[0].status, HealthStatus.failed);
+      expect(tiles[1].label, 'Stopped');
+    });
+
+    testWidgets('no-lens tile tap opens a sheet with the copy and Containers',
+        (tester) async {
+      var containersOpened = 0;
+      var opened = 0;
+      await _pumpSection(
+        tester,
+        _detection(const [
+          DetectedService(
+            id: ServiceId.mariadb,
+            state: ServiceState.running,
+            container: 'db',
+          ),
+        ]),
+        onOpen: (_) => opened++,
+        onOpenContainers: () => containersOpened++,
+      );
+      await tester.tap(find.text('MariaDB'));
+      await tester.pumpAndSettle();
+      expect(opened, 0);
+      expect(find.byType(KelolaSheet), findsOneWidget);
+      expect(
+        find.text(
+          'MariaDB runs in container db. A lens for containerised MariaDB is '
+          'not available yet.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Open Containers'), findsOneWidget);
+      await tester.tap(find.text('Open Containers'));
+      await tester.pumpAndSettle();
+      expect(containersOpened, 1);
+      expect(find.byType(KelolaSheet), findsNothing);
     });
 
     testWidgets('failed service tile uses failed status (via the new ToolTile.status)',
@@ -551,6 +633,39 @@ void main() {
       );
       expect(find.byType(KelolaError), findsNothing);
       expect(find.text('nginx'), findsOneWidget);
+      await dispose(tester);
+    });
+
+    testWidgets('header shows the label from cached detection and memo',
+        (tester) async {
+      await lenses().write(
+        host.id,
+        _detection(const [
+          _nginx,
+          DetectedService(id: ServiceId.mariadb, state: ServiceState.running),
+          DetectedService(id: ServiceId.phpFpm, state: ServiceState.running),
+        ], at: DateTime.now().toUtc()),
+      );
+      await pumpDashboard(tester);
+      expect(find.text('STACK · LEMP'), findsOneWidget);
+      await dispose(tester);
+    });
+
+    testWidgets('apache + mariadb takes LAMP from the mod_php memo',
+        (tester) async {
+      await lenses().write(
+        host.id,
+        _detection(const [
+          DetectedService(id: ServiceId.apache, state: ServiceState.running),
+          DetectedService(id: ServiceId.mariadb, state: ServiceState.running),
+        ], at: DateTime.now().toUtc()),
+      );
+      await lenses().updateMemo(
+        host.id,
+        (m) => m.copyWith(apacheModPhp: true),
+      );
+      await pumpDashboard(tester);
+      expect(find.text('STACK · LAMP'), findsOneWidget);
       await dispose(tester);
     });
 

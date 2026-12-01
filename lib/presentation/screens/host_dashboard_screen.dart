@@ -24,6 +24,7 @@ import 'package:kelola/domain/probes/host_facts_probe.dart';
 import 'package:kelola/domain/probes/service_detect_probe.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
+import 'package:kelola/domain/services/stack_label.dart';
 import 'package:kelola/domain/widget/publish_home_widget.dart';
 import 'package:kelola/presentation/destructive_auth.dart';
 import 'package:kelola/presentation/host_session.dart';
@@ -190,6 +191,9 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
 
   /// M52 §3: last service detection (cache first, then a fresh read).
   ServiceDetection? _stack;
+
+  /// M53: the cached mod_php fact beside the detection; null until read.
+  bool? _apacheModPhp;
 
   /// Detection failure; set only by pull-to-refresh.
   String? _stackError;
@@ -642,6 +646,9 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
               ),
             StackSection(
               detection: _stack,
+              label: _stack == null
+                  ? null
+                  : stackLabelFor(_stack!, apacheModPhp: _apacheModPhp),
               now: DateTime.now(),
               // DB and PHP-FPM screens arrive in later M53 tasks.
               onOpen: (service) {
@@ -1028,11 +1035,23 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
     }
   }
 
+  /// Cached mod_php fact, never SSH. Any store failure reads as unknown.
+  Future<bool?> _readApacheModPhp() async {
+    try {
+      final store = await ref.read(serviceLensStoreProvider.future);
+      return (await store.readMemo(widget.hostId))?.apacheModPhp;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _loadStackCache() async {
     final cached = await _readStackCache();
+    final modPhp = await _readApacheModPhp();
     if (cached == null || !mounted) {
       return;
     }
+    _apacheModPhp = modPhp;
     final shown = _stack;
     // Never let an older cached read replace a newer one on screen.
     if (shown != null && !cached.readAt.isAfter(shown.readAt)) {
