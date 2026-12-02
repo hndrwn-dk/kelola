@@ -242,10 +242,23 @@ String? webReloadDisabledReason({
   required Host host,
   required DetectedService service,
   required WebLens lens,
+}) => lensReloadDisabledReason(
+  readOnly: host.readOnly,
+  service: service,
+  configOk: lens.configOk,
+);
+
+/// [webReloadDisabledReason] for any lens with a config-tested reload (web
+/// servers, PHP-FPM): read-only host, unsafe target, then a failed config
+/// test.
+String? lensReloadDisabledReason({
+  required bool readOnly,
+  required DetectedService service,
+  required bool? configOk,
 }) {
-  if (host.readOnly) return 'Host is read-only.';
+  if (readOnly) return 'Host is read-only.';
   if (webReloadProbeFor(service) == null) return 'Service unit unknown.';
-  if (lens.configOk == false) return 'Config test failed.';
+  if (configOk == false) return 'Config test failed.';
   return null;
 }
 

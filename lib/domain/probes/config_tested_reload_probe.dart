@@ -6,6 +6,7 @@ import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
 import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/sudo/web_sudoers_grant.dart';
 import 'package:kelola/domain/sudo_hint.dart';
 import 'package:kelola/domain/units/shell_quote.dart';
 
@@ -54,9 +55,27 @@ bool isSafeReloadTarget({
 }) {
   if (safeWebUnit(unit) == null || testBin == null) return false;
   if (id == ServiceId.phpFpm) {
-    // The paired binary ([configTestBinaryFor]): any PHP-FPM name.
+    // The paired binary ([configTestBinaryFor]), tied to the unit: the same
+    // version (RF4: never the 7.4 binary for an 8.3 unit), in a system
+    // directory the grant would accept.
     final name = testBin.substring(testBin.lastIndexOf('/') + 1);
-    return isPhpFpmBinaryName(name) && isSafeWebBinaryPath(testBin, name);
+    if (!isPhpFpmBinaryName(name) ||
+        !isSafeWebBinaryPath(testBin, name) ||
+        !isGrantableWebBinary(testBin, name)) {
+      return false;
+    }
+    final binTag = phpFpmVersionTag(name);
+    final unitTag = phpFpmVersionTag(unit!);
+    if (binTag == null || unitTag == null) {
+      // Unversioned on both sides, only as plain php-fpm.
+      return binTag == null &&
+          unitTag == null &&
+          name == 'php-fpm' &&
+          (unit == 'php-fpm' || unit == 'php-fpm.service');
+    }
+    // `php8.3-fpm` pairs with `php-fpm8.3`, Alpine's `php-fpm83` with
+    // `php-fpm83`, as [phpFpmBinaryFor] pairs them.
+    return binTag.replaceAll('.', '') == unitTag.replaceAll('.', '');
   }
   return webConfigTestBinaryNames(id).any(
     (n) => isSafeWebBinaryPath(testBin, n),
@@ -79,28 +98,34 @@ class ConfigTestedReloadProbe extends Probe<ReloadResult> {
     required this.testBin,
   });
 
-  /// [ServiceId.nginx] or [ServiceId.apache].
+  /// [ServiceId.nginx], [ServiceId.apache] or [ServiceId.phpFpm].
   final ServiceId id;
 
-  /// Detected unit (`nginx.service`) or OpenRC service (`nginx`).
+  /// Detected unit (`nginx.service`, `php8.3-fpm.service`) or OpenRC
+  /// service (`nginx`).
   final String unit;
 
   /// Detected absolute path of the config tester (`/usr/sbin/nginx`,
-  /// `/usr/sbin/apachectl`).
+  /// `/usr/sbin/apachectl`, the PHP-FPM binary paired with [unit]).
   final String testBin;
 
   /// Max test / reload output lines kept.
   static const _maxLines = 60;
   static const _maxLineLength = 2000;
 
-  bool get _apache => id == ServiceId.apache;
-
-  String get _service => _apache ? 'apache' : 'nginx';
+  /// The [SudoHintContext.webServices] name.
+  String get _service => switch (id) {
+    ServiceId.apache => 'apache',
+    ServiceId.phpFpm => 'php-fpm',
+    _ => 'nginx',
+  };
 
   @override
-  String get auditTitle => _apache
-      ? 'Reloaded Apache (config tested)'
-      : 'Reloaded nginx (config tested)';
+  String get auditTitle => switch (id) {
+    ServiceId.apache => 'Reloaded Apache (config tested)',
+    ServiceId.phpFpm => 'Reloaded PHP-FPM (config tested)',
+    _ => 'Reloaded nginx (config tested)',
+  };
 
   @override
   bool get needsSudo => true;

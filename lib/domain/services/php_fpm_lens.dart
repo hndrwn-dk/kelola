@@ -8,6 +8,16 @@ enum PhpFpmSection { active, configTest, pools, procs, errorLog }
 /// [PhpFpmLens.sectionErrors] for the pools when no pool file was read.
 const phpFpmPoolsNotRead = 'Could not read the pool config';
 
+/// [PhpFpmLens.sectionErrors] for the error log when the file is not there
+/// (its directory was searchable and the file absent). The screen shows the
+/// path after it.
+const phpFpmLogNotFound = 'Log file not found';
+
+/// [PhpFpmLens.sectionErrors] for the error log when it exists (or could not
+/// be checked) and neither a plain nor a `sudo -n` read worked.
+const phpFpmLogNoAccess =
+    'Could not read the PHP-FPM error log: no access with or without sudo -n';
+
 /// Every section, when the probe refused to run (no safe binary).
 const phpFpmNoSafeBinary = 'No safe PHP-FPM binary detected; nothing was run';
 

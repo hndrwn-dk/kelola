@@ -136,6 +136,12 @@ void main() {
       expect(c, contains(r'try "$T" -n 200 "$e"'));
       expect(c, contains(r'echo "@path=$e"'));
       expect(c, contains('@stat='));
+      // D3: a missing file (its directory searchable) is reported apart.
+      expect(c, contains('@missing=1'));
+      expect(
+        c.indexOf('@missing=1'),
+        lessThan(c.indexOf(r'try "$T" -n 200 "$e"')),
+      );
     });
 
     test('ps columns and filter', () {

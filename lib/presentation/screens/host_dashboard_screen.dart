@@ -50,6 +50,7 @@ import 'package:kelola/presentation/screens/snippets_screen.dart';
 import 'package:kelola/presentation/screens/tunnels_screen.dart';
 import 'package:kelola/presentation/screens/units_screen.dart';
 import 'package:kelola/presentation/screens/db_lens_screen.dart';
+import 'package:kelola/presentation/screens/php_fpm_lens_screen.dart';
 import 'package:kelola/presentation/screens/web_lens_screen.dart';
 import 'package:kelola/presentation/services/stack_section.dart';
 import 'package:kelola/presentation/screens/kubernetes_home_screen.dart';
@@ -651,7 +652,8 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
                   ? null
                   : stackLabelFor(_stack!, apacheModPhp: _apacheModPhp),
               now: DateTime.now(),
-              // The PHP-FPM screen arrives in a later M53 task.
+              // Container databases and PHP-FPM have no lens yet
+              // (Decision 6); their tiles open the no-lens sheet.
               onOpen: (service) {
                 final family = descriptorFor(service.id).family;
                 if (family == ServiceFamily.web) {
@@ -659,6 +661,11 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
                 } else if (family == ServiceFamily.database &&
                     !service.inContainer) {
                   _open((id) => DbLensScreen(hostId: id, service: service));
+                } else if (family == ServiceFamily.runtime &&
+                    !service.inContainer) {
+                  _open(
+                    (id) => PhpFpmLensScreen(hostId: id, service: service),
+                  );
                 }
               },
               onOpenContainers: () =>

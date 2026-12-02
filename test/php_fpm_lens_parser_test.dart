@@ -156,6 +156,31 @@ void main() {
     expect(l.errorLogPath, '/var/log/php8.3-fpm.log');
   });
 
+  test('D3: a missing log file is told apart from no access', () {
+    final missing = _parse(
+      _clean(log: '@path=/var/log/php8.3-fpm.log\n@missing=1\n@read=fail'),
+    );
+    expect(missing.sectionErrors[PhpFpmSection.errorLog], phpFpmLogNotFound);
+    expect(missing.errorLogPath, '/var/log/php8.3-fpm.log');
+    final denied = _parse(
+      _clean(log: '@path=/var/log/php8.3-fpm.log\n@read=fail'),
+    );
+    expect(denied.sectionErrors[PhpFpmSection.errorLog], phpFpmLogNoAccess);
+    // A stat line means the file is there: never "not found".
+    final stat = _parse(
+      _clean(
+        log: '@path=/var/log/php8.3-fpm.log\n@stat=root adm 640\n'
+            '@missing=1\n@read=fail',
+      ),
+    );
+    expect(stat.sectionErrors[PhpFpmSection.errorLog], phpFpmLogNoAccess);
+    // Host text cannot forge the marker.
+    final forged = _parse(
+      _clean(log: '@path=/var/log/php8.3-fpm.log\n|@missing=1\n@read=fail'),
+    );
+    expect(forged.sectionErrors[PhpFpmSection.errorLog], phpFpmLogNoAccess);
+  });
+
   test('no pool file read is a section error', () {
     final l = _parse(_clean(pools: ''));
     expect(l.sectionErrors[PhpFpmSection.pools], 'Could not read the pool config');

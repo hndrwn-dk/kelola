@@ -129,8 +129,12 @@ PhpFpmLens parsePhpFpmLens(
           : lines,
     );
   } else {
-    errors[PhpFpmSection.errorLog] =
-        'Could not read the PHP-FPM error log: no access with or without sudo -n';
+    // D3: missing only when the probe saw the directory and no file, and no
+    // stat line says the file is there.
+    final missing = el?.meta('missing') == '1' && el?.meta('stat') == null;
+    errors[PhpFpmSection.errorLog] = missing
+        ? phpFpmLogNotFound
+        : phpFpmLogNoAccess;
   }
   final hits = phpFpmLogHits(tail);
 

@@ -173,6 +173,10 @@ class PhpFpmLensProbe extends Probe<PhpFpmLens> {
       '[ -n "\$e" ] || e=${shellSingleQuote(paths.defaultErrorLog)}',
       r'echo "@path=$e"',
       webLogStatLine('e'),
+      // D3: the log's directory is searchable and the file is not there, so
+      // a failed read below means missing, not no access. `ld` is the
+      // directory the stat line just set.
+      r'if [ -x "$ld" ] && [ ! -e "$e" ]; then echo @missing=1; fi',
       r'if o=$(try "$T" -n 200 "$e" </dev/null); then echo @read=ok; out "$o"; else echo @read=fail; fi',
       'true',
     ].join('\n');
