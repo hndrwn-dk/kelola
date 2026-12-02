@@ -4,6 +4,7 @@ import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/sudo_hint.dart';
 import 'package:kelola/domain/units/shell_quote.dart';
@@ -52,6 +53,11 @@ bool isSafeReloadTarget({
   required String? testBin,
 }) {
   if (safeWebUnit(unit) == null || testBin == null) return false;
+  if (id == ServiceId.phpFpm) {
+    // The paired binary ([configTestBinaryFor]): any PHP-FPM name.
+    final name = testBin.substring(testBin.lastIndexOf('/') + 1);
+    return isPhpFpmBinaryName(name) && isSafeWebBinaryPath(testBin, name);
+  }
   return webConfigTestBinaryNames(id).any(
     (n) => isSafeWebBinaryPath(testBin, n),
   );

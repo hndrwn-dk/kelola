@@ -261,10 +261,7 @@ String webLensTitle(DetectedService service) {
 /// binary is missing or unsafe.
 ConfigTestedReloadProbe? webReloadProbeFor(DetectedService service) {
   final unit = service.unit;
-  final testBin = safeWebBinary(
-    service.binaries,
-    webConfigTestBinaryNames(service.id),
-  );
+  final testBin = configTestBinaryFor(service);
   if (!isSafeReloadTarget(id: service.id, unit: unit, testBin: testBin)) {
     return null;
   }

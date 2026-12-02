@@ -3466,17 +3466,23 @@ cp "\$src" "\$dst"''');
       }
 
       /// A stub php-fpm whose `-i` prints phpinfo lines naming [ini],
-      /// [scan] and [ext] (`(none)` when null); anything else fails.
-      String stub({String? ini, String? scan, String? ext}) => file(
+      /// [scan], [ext] and the compiled php.ini directory [cpath] (`(none)`
+      /// when null); anything else fails. Like PHP, it reports [ini] as
+      /// `(none)` when the login cannot read it.
+      String stub({String? ini, String? scan, String? ext, String? cpath}) =>
+          file(
         '${sub('sbin').path}/php-fpm8.3',
         mode: '755',
         body: '#!/bin/sh\n'
             '[ "\$1" = -i ] || exit 1\n'
+            "i='${ini ?? '(none)'}'\n"
+            '[ "\$i" = "(none)" ] || [ ! -e "\$i" ] || [ -r "\$i" ] || '
+            "i='(none)'\n"
             'echo "phpinfo()"\n'
             'echo "PHP Version => 8.3.6"\n'
             'echo\n'
-            'echo "Configuration File (php.ini) Path => /etc/php/8.3/fpm"\n'
-            'echo "Loaded Configuration File => ${ini ?? '(none)'}"\n'
+            'echo "Configuration File (php.ini) Path => ${cpath ?? '(none)'}"\n'
+            'echo "Loaded Configuration File => \$i"\n'
             'echo "Scan this dir for additional .ini files => '
             '${scan ?? '(none)'}"\n'
             'echo "Additional .ini files parsed => (none)"\n'
@@ -3515,7 +3521,12 @@ cp "\$src" "\$dst"''');
         final ext = sub('usr/lib/php/20230831');
         file('${ext.path}/opcache.so');
         return (
-          stub: stub(ini: ini.path, scan: scan.path, ext: ext.path),
+          stub: stub(
+            ini: ini.path,
+            scan: scan.path,
+            ext: ext.path,
+            cpath: fpm.path,
+          ),
           fpm: fpm,
           scan: scan,
           ini: ini,
@@ -3690,7 +3701,7 @@ cp "\$src" "\$dst"''');
             if (x.existsSync()) x.deleteSync();
           });
           final t = tree();
-          final s = stub(ini: x.path, scan: t.scan.path);
+          final s = stub(ini: x.path, scan: t.scan.path, cpath: t.fpm.path);
           final (passed, r) = await gate(s, shell);
           expect(passed, isFalse);
           // /tmp is world-writable: its chain fails before the file.
@@ -3701,10 +3712,103 @@ cp "\$src" "\$dst"''');
           );
         });
 
+        test('$shell: a dot-named .ini in the scan dir is read too', () async {
+          if (!go(shell)) return;
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          final why = untrust(evil);
+          final t = tree();
+          file('${t.scan.path}/.evil.ini', body: 'extension=$evil\n');
+          refused(await gate(t.stub, shell), path: evil, reason: why);
+        });
+
+        test('$shell: a pool-level extension_dir is unsupported', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final www = '${t.fpm.path}/pool.d/www.conf';
+          File(www).writeAsStringSync(
+            '[www]\nphp_admin_value[extension_dir] = ${root.path}/home/u\n'
+            'php_admin_value[extension] = evil.so\n',
+          );
+          refused(
+            await gate(t.stub, shell),
+            path: www,
+            reason: WebConfigRefusalReason.unsupported,
+          );
+        });
+
+        test('$shell: -i naming no php.ini while one exists is refused', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final s = stub(scan: t.scan.path, cpath: t.fpm.path);
+          refused(
+            await gate(s, shell),
+            path: t.ini.path,
+            reason: WebConfigRefusalReason.unreadable,
+          );
+        });
+
+        test('$shell: another version php.ini does not refuse 8.3', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          file('${sub('etc/php/7.4/fpm').path}/php.ini', body: '[PHP]\n');
+          final (passed, refusal) = await gate(t.stub, shell);
+          expect(refusal, isNull);
+          expect(passed, isTrue);
+        });
+
+        test('$shell: a directory the login cannot search is refused', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final hidden = sub('etc/php/8.3/private', mode: '600');
+          refused(
+            await gate(t.stub, shell),
+            path: hidden.path,
+            reason: WebConfigRefusalReason.unreadable,
+          );
+        });
+
+        test('$shell: a php.ini the login cannot read is refused, not skipped', () async {
+          if (!go(shell)) return;
+          if (isRoot) {
+            markTestSkipped('root reads every file; needs a non-root login');
+            return;
+          }
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          untrust(evil);
+          final t = tree(iniBody: '[PHP]\nextension=$evil\n');
+          Process.runSync('chmod', ['000', t.ini.path]);
+          refused(
+            await gate(t.stub, shell),
+            path: t.ini.path,
+            reason: WebConfigRefusalReason.unreadable,
+          );
+        });
+
+        test('$shell: a scan dir the login cannot list is refused, not skipped', () async {
+          if (!go(shell)) return;
+          if (isRoot) {
+            markTestSkipped('root lists every directory; needs a non-root login');
+            return;
+          }
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          untrust(evil);
+          final t = tree();
+          file('${t.scan.path}/20-e.ini', body: 'extension=$evil\n');
+          Process.runSync('chmod', ['000', t.scan.path]);
+          final (passed, r) = await gate(t.stub, shell);
+          expect(passed, isFalse);
+          expect(r!.path, t.scan.path);
+          expect(r.reason, WebConfigRefusalReason.unreadable);
+        });
+
         test('$shell: a -i value that is not a plain path is refused', () async {
           if (!go(shell)) return;
           final t = tree();
-          final s = stub(ini: '${t.ini.path} x', scan: t.scan.path);
+          final s = stub(
+            ini: '${t.ini.path} x',
+            scan: t.scan.path,
+            cpath: t.fpm.path,
+          );
           final (passed, r) = await gate(s, shell);
           expect(passed, isFalse);
           expect(r!.reason, WebConfigRefusalReason.unreadable);
@@ -3813,6 +3917,49 @@ cp "\$src" "\$dst"''');
           ),
         ),
         isNull,
+      );
+    });
+
+    test('reload target: PHP-FPM takes its paired binary; web unchanged', () {
+      expect(
+        isSafeReloadTarget(
+          id: ServiceId.phpFpm,
+          unit: 'php8.3-fpm.service',
+          testBin: configTestBinaryFor(fpm),
+        ),
+        isTrue,
+      );
+      for (final bin in [
+        '/usr/sbin/nginx',
+        '/usr/sbin/php-fpm-evil',
+        '/usr/sbin/../php-fpm8.3',
+        'php-fpm8.3',
+      ]) {
+        expect(
+          isSafeReloadTarget(
+            id: ServiceId.phpFpm,
+            unit: 'php8.3-fpm.service',
+            testBin: bin,
+          ),
+          isFalse,
+          reason: bin,
+        );
+      }
+      expect(
+        isSafeReloadTarget(
+          id: ServiceId.nginx,
+          unit: 'nginx.service',
+          testBin: '/usr/sbin/php-fpm8.3',
+        ),
+        isFalse,
+      );
+      expect(
+        isSafeReloadTarget(
+          id: ServiceId.nginx,
+          unit: 'nginx.service',
+          testBin: '/usr/sbin/nginx',
+        ),
+        isTrue,
       );
     });
 

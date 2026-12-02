@@ -484,6 +484,18 @@ String _configTrustShell(
       '  if [ -n "\$(find "\$1" $pr -name "*\$kelola_nl*" -print 2>/dev/null '
       '| head -n 1)" ]; then kelola_no "\$1" unreadable; return 1; fi',
     )
+    // PHP-FPM (`kelola_strict=1`): a directory the login cannot search
+    // hides what root would load from it, so it fails instead of pruning.
+    ..writeln(r'  if [ "$kelola_strict" = 1 ]; then')
+    ..writeln(
+      '    kelola_l=\$(find "\$1" $pr -type d ! -exec test -x {} \\; -print '
+      '2>/dev/null | head -n 1)',
+    )
+    ..writeln(
+      r'    if [ -n "$kelola_l" ]; then kelola_no "$kelola_l" unreadable; '
+      'return 1; fi',
+    )
+    ..writeln('  fi')
     ..writeln(
       '  kelola_l=\$(find "\$1" $pr ! \\( $own \\) -print 2>/dev/null '
       '| head -n 1)',
@@ -568,6 +580,7 @@ String _configTrustShell(
     ..writeln('  kelola_dseen=')
     ..writeln('  kelola_pseen=')
     ..writeln('  kelola_at=')
+    ..writeln('  kelola_strict=')
     ..writeln('  kelola_why=');
   if (walkBinary && bin.isNotEmpty) {
     b.writeln('  kelola_walk ${decoded(bin)} || return 1');
@@ -742,13 +755,27 @@ const webPhpFpmMainConfigGlobs = [
 ];
 
 /// `php-fpm -i` keys whose values (plain absolute paths only, else the check
-/// fails; `(none)` is none) are walked: a directory as a tree, else as a
-/// file. Each must be in the output, so output that is not phpinfo text
-/// fails.
+/// fails; `(none)` is none) are read. Each must be in the output, so output
+/// that is not phpinfo text fails. The first three are walked: a directory
+/// as a tree, else as a file. The last (the compiled php.ini directory) only
+/// decides which php.ini root loads ([_phpFpmConfigShell]).
 const _phpInfoKeys = [
   'Loaded Configuration File',
   'Scan this dir for additional .ini files',
   'extension_dir',
+  'Configuration File (php.ini) Path',
+];
+
+/// Every php.ini an FPM build might load (`php-fpm-fcgi.ini` first, as PHP
+/// searches): each that exists is read by the include walk whatever `-i`
+/// said, so one the login cannot read fails.
+const webPhpIniGlobs = [
+  '/etc/php/*/fpm/php-fpm-fcgi.ini',
+  '/etc/php/*/fpm/php.ini',
+  '/etc/php-fpm-fcgi.ini',
+  '/etc/php.ini',
+  '/etc/php[0-9]*/php-fpm-fcgi.ini',
+  '/etc/php[0-9]*/php.ini',
 ];
 
 /// The PHP-FPM branch of [_configTrustShell]: `php-fpm -t` as root loads the
@@ -757,23 +784,37 @@ const _phpInfoKeys = [
 /// passed `kelola_walk` (the unit gates walk it first; the grant script
 /// trusts it before this runs).
 ///
+/// Root reads files the login cannot, and PHP run as the login silently
+/// drops what it cannot read, so everything here fails on what the login
+/// cannot read or search (`unreadable`) instead of skipping it: the trees
+/// run strict (`kelola_strict=1`: a directory the login cannot search
+/// fails), and the include walk reads every file it reaches.
+///
 /// 1. `"$kelola_bin" -i` runs as the login, no sudo, with `PHPRC` and
 ///    `PHP_INI_SCAN_DIR` unset (sudo's env_reset drops them for `-t`). Its
 ///    [_phpInfoKeys] values are taken only when they are plain absolute
-///    paths and are only ever quoted variables; each is walked.
-/// 2. [webPhpConfigRoots], every `/etc/php[0-9]*` and [webPhpConfigFiles],
+///    paths and are only ever quoted variables; the first three are walked.
+/// 2. The php.ini root would load is the first that exists of
+///    `php-fpm-fcgi.ini` then `php.ini`, each in the binary's directory then
+///    the compiled directory (which must be searchable); `-i` must name
+///    exactly it (or `(none)` when there is none), else `unreadable`.
+/// 3. [webPhpConfigRoots], every `/etc/php[0-9]*` and [webPhpConfigFiles],
 ///    each that exists; none at all is `missing`. [webPhpModuleDirs] and
 ///    every `/usr/lib/php[0-9]*`, each that exists.
-/// 3. `kelola_mode=p` include walk ([_includeShell]) from each
-///    [webPhpFpmMainConfigGlobs] match (none is `missing`), from php.ini and
-///    from every `.ini` in the scan dir: absolute `include=` followed (a
+/// 4. `kelola_mode=p` include walk ([_includeShell]) from each
+///    [webPhpFpmMainConfigGlobs] match (none is `missing`), from every
+///    [webPhpIniGlobs] match and the loaded php.ini, and from every `*.ini`
+///    in the scan dir, dot-named ones included (listed with `find`; a scan
+///    dir that cannot be listed fails): absolute `include=` followed (a
 ///    relative one is `unsupported`), and every absolute `extension=` /
 ///    `zend_extension=` (also as a pool's `php_value[...]` /
-///    `php_admin_value[...]`) walked as a file.
+///    `php_admin_value[...]`) walked as a file; a pool-level
+///    `extension_dir` is `unsupported`.
 void _phpFpmConfigShell(StringBuffer b, String bin) {
   const pre = r'"$kelola_pre"';
   const unread = r'{ kelola_no "$kelola_bin" unreadable; return 1; }';
   b
+    ..writeln('  kelola_strict=1')
     ..writeln('  kelola_bin=$bin')
     ..writeln(
       r'  if ! kelola_v=$(unset PHPRC PHP_INI_SCAN_DIR; "$kelola_bin" -i '
@@ -785,10 +826,7 @@ void _phpFpmConfigShell(StringBuffer b, String bin) {
       ..writeln('  kelola_pi$j=\$kelola_o');
   }
   b
-    ..writeln(
-      '  for kelola_pv in '
-      '${[for (var j = 0; j < _phpInfoKeys.length; j++) '"\$kelola_pi$j"'].join(' ')}; do',
-    )
+    ..writeln(r'  for kelola_pv in "$kelola_pi0" "$kelola_pi1" "$kelola_pi2"; do')
     ..writeln(r'    [ -n "$kelola_pv" ] || continue')
     ..writeln(r'    if [ -d "$kelola_pv" ]; then')
     ..writeln(r'      kelola_root "$kelola_pv" opt || return 1')
@@ -796,6 +834,41 @@ void _phpFpmConfigShell(StringBuffer b, String bin) {
     ..writeln(r'      kelola_file "$kelola_pv" opt || return 1')
     ..writeln('    fi')
     ..writeln('  done')
+    // Which php.ini root loads; -i (as the login) must agree.
+    ..writeln(r'  kelola_pd=${kelola_bin%/*}')
+    ..writeln(r'  kelola_pc="$kelola_pd/php-fpm-fcgi.ini"')
+    ..writeln(r'  if [ -n "$kelola_pi3" ]; then')
+    ..writeln(r'    if kelola_walk "$kelola_pi3"; then')
+    ..writeln(
+      r'      if [ ! -d "$cur" ] || [ ! -x "$cur" ]; then '
+      r'kelola_no "$kelola_pi3" unreadable; return 1; fi',
+    )
+    ..writeln(r'    elif [ "$kelola_why" != missing ]; then')
+    ..writeln('      return 1')
+    ..writeln('    fi')
+    ..writeln(
+      r'    kelola_pc="$kelola_pc$kelola_nl$kelola_pi3/php-fpm-fcgi.ini"',
+    )
+    ..writeln('  fi')
+    ..writeln(r'  kelola_pc="$kelola_pc$kelola_nl$kelola_pd/php.ini"')
+    ..writeln(
+      r'  if [ -n "$kelola_pi3" ]; then kelola_pc="$kelola_pc$kelola_nl'
+      r'$kelola_pi3/php.ini"; fi',
+    )
+    ..writeln('  kelola_pexp=')
+    ..writeln(r'  kelola_pc=$kelola_pc$kelola_nl')
+    ..writeln(r'  while [ -n "$kelola_pc" ]; do')
+    ..writeln(r'    kelola_mf=${kelola_pc%%"$kelola_nl"*}')
+    ..writeln(r'    kelola_pc=${kelola_pc#*"$kelola_nl"}')
+    ..writeln(
+      r'    if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then '
+      r'kelola_pexp=$kelola_mf; break; fi',
+    )
+    ..writeln('  done')
+    ..writeln(r'  if [ "$kelola_pexp" != "$kelola_pi0" ]; then')
+    ..writeln(r'    kelola_no "${kelola_pexp:-$kelola_pi0}" unreadable')
+    ..writeln('    return 1')
+    ..writeln('  fi')
     ..writeln('  kelola_r=0')
     ..writeln(
       '  for kelola_m in '
@@ -840,17 +913,33 @@ void _phpFpmConfigShell(StringBuffer b, String bin) {
       '"\$kelola_pre${webPhpFpmMainConfigGlobs.first}" missing; return 1; fi',
     )
     ..writeln(
-      r'  if [ -n "$kelola_pi0" ] && { [ -e "$kelola_pi0" ] || '
-      r'[ -L "$kelola_pi0" ]; }; then',
+      '  for kelola_mf in '
+      '${webPhpIniGlobs.map((g) => '$pre${_quoteUntilGlob(g)}').join(' ')} '
+      r'"$kelola_pi0"; do',
     )
-    ..writeln(r"    kelola_bfs " r'"$kelola_pi0"' " '' '' || return 1")
-    ..writeln('  fi')
-    ..writeln(r'  if [ -n "$kelola_pi1" ] && [ -d "$kelola_pi1" ]; then')
-    ..writeln(r'    for kelola_mf in "$kelola_pi1"/*.ini; do')
-    ..writeln(r'      if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then')
+    ..writeln(r'    [ -n "$kelola_mf" ] || continue')
+    ..writeln(r'    if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then')
+    ..writeln(r"      kelola_bfs " r'"$kelola_mf"' " '' '' || return 1")
+    ..writeln('    fi')
+    ..writeln('  done')
+    // Every *.ini PHP would scan, dot-named ones too; an unlistable scan
+    // dir fails in kelola_ls.
+    ..writeln(r'  if [ -n "$kelola_pi1" ]; then')
+    ..writeln(r'    if kelola_walk "$kelola_pi1"; then')
+    ..writeln(
+      r'      if [ ! -d "$cur" ]; then kelola_no "$kelola_pi1" unreadable; '
+      'return 1; fi',
+    )
+    ..writeln(r"      kelola_ls " r'"$cur"' " '*.ini' || return 1")
+    ..writeln(r'      kelola_ph=$kelola_hits')
+    ..writeln(r'      while [ -n "$kelola_ph" ]; do')
+    ..writeln(r'        kelola_mf=${kelola_ph%%"$kelola_nl"*}')
+    ..writeln(r'        kelola_ph=${kelola_ph#*"$kelola_nl"}')
     ..writeln(r"        kelola_bfs " r'"$kelola_mf"' " '' '' || return 1")
-    ..writeln('      fi')
-    ..writeln('    done')
+    ..writeln('      done')
+    ..writeln(r'    elif [ "$kelola_why" != missing ]; then')
+    ..writeln('      return 1')
+    ..writeln('    fi')
     ..writeln('  fi');
 }
 
@@ -875,7 +964,9 @@ String _quoteUntilGlob(String glob) {
 /// with a plain name (resolved in `extension_dir`, which is walked) nothing,
 /// and with anything else (a `/`, which PHP resolves against the working
 /// directory, `..`, `${VAR}`, a space) `X`; a non-empty `opcache.preload`,
-/// which runs PHP code at startup, is `U`.
+/// which runs PHP code at startup, is `U`; so is a pool's
+/// `php_value[extension_dir]` / `php_admin_value[extension_dir]`, which
+/// would move where plain extension names resolve.
 ///
 /// Breadth-first over the config files, each visited once (so an include
 /// loop ends), every one walked strictly (`kelola_walk`) and read with a
@@ -1000,6 +1091,7 @@ m == "p" {
     else if (v !~ /^[A-Za-z0-9._+@-]+$/ || index(v, "..") > 0) print "X"
   }
   else if (preload(k)) { if (v != "") print "U" }
+  else if (k == "php_value[extension_dir]" || k == "php_admin_value[extension_dir]") print "U"
   next
 }
 m == "a" {
