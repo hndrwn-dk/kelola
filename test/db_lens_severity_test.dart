@@ -156,6 +156,26 @@ void main() {
       expect(kinds(lens(sessions: [s(86400, command: 'Daemon')])), isEmpty);
       expect(kinds(lens(sessions: [s(86400, command: 'Connect')])), isEmpty);
     });
+    test('MySQL 8 replica applier: system user, Query, no text: none', () {
+      const applier = DbSession(
+        id: 15,
+        user: 'system user',
+        command: 'Query',
+        time: Duration(seconds: 86400),
+        state: 'Replica has read all relay log; waiting for more updates',
+      );
+      expect(applier.runningQuery, isFalse);
+      expect(kinds(lens(sessions: const [applier])), isEmpty);
+      // No query text at all: not a running statement either.
+      const noText = DbSession(
+        id: 16,
+        user: 'app',
+        command: 'Query',
+        time: Duration(seconds: 900),
+      );
+      expect(kinds(lens(sessions: const [noText])), isEmpty);
+    });
+
     test('Postgres: active state counts, idle in transaction does not', () {
       DbLens pg(String state) => lens(
         id: ServiceId.postgres,

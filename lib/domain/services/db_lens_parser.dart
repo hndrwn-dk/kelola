@@ -8,7 +8,8 @@ import 'service_catalog.dart';
 ///
 /// Output format:
 /// - `@leg=plain|sudo|nosudo|denied|container`, unprefixed, written by the
-///   script (first one wins);
+///   script (first one wins); `nosudo` is `denied` with
+///   [DbLens.sudoRefused];
 /// - `|text` host output, one line each: the client's rows, split into
 ///   sections by the marker rows `kelola:<section>` that the SQL itself
 ///   selects ([mysqlLensStatements], [postgresLensStatements]).
@@ -17,7 +18,9 @@ import 'service_catalog.dart';
 /// escapes line breaks and tabs inside values, PostgreSQL text goes through
 /// `translate`, and every data row has more than one column. MySQL prints
 /// each marker twice (header and row); the repeat is skipped. A marker seen
-/// again later ends that section instead of reopening it.
+/// again later ends that section instead of reopening it. MySQL sections
+/// where empty is an answer end with a `SHOW ERRORS` table; an `Error` row
+/// there makes the section an error, never an empty result.
 
 const _maxRowsPerSection = 500;
 const _maxLineLength = 8192;
@@ -108,6 +111,7 @@ DbLens _parse(
         id: id,
         readAt: now,
         leg: DbAccess.denied,
+        sudoRefused: legRaw == 'nosudo',
         unitState: unitState,
         sectionErrors: _all(dbNeedsAccess),
       );
@@ -128,13 +132,35 @@ DbLens _parse(
 
 // ---------------------------------------------------------------- MySQL
 
+/// The `SHOW ERRORS` header row (`-B`).
+const _errorsHeader = 'Level\tCode\tMessage';
+
+/// The section's lines up to the `SHOW ERRORS` table, if any.
+List<String>? _mysqlData(Map<String, List<String>> sections, String name) {
+  final lines = sections[name];
+  if (lines == null) return null;
+  final i = lines.indexOf(_errorsHeader);
+  return i < 0 ? lines : lines.sublist(0, i);
+}
+
+/// Whether the section's `SHOW ERRORS` table holds an `Error` row: the
+/// statement failed, so its empty result means nothing.
+bool _mysqlFailed(Map<String, List<String>> sections, String name) {
+  final lines = sections[name];
+  if (lines == null) return false;
+  final i = lines.indexOf(_errorsHeader);
+  if (i < 0) return false;
+  return lines.skip(i + 1).any((l) => l.startsWith('Error\t'));
+}
+
 /// Rows of a `-B` section with headers, keyed by lower-case column name;
-/// `NULL` reads as null. null when the marker never arrived.
+/// `NULL` reads as null. null when the marker never arrived. A trailing
+/// `SHOW ERRORS` table is not part of the rows.
 List<Map<String, String?>>? _mysqlRows(
   Map<String, List<String>> sections,
   String name,
 ) {
-  final lines = sections[name];
+  final lines = _mysqlData(sections, name);
   if (lines == null) return null;
   if (lines.isEmpty) return const [];
   final header = [for (final h in lines.first.split('\t')) h.toLowerCase()];
@@ -222,7 +248,11 @@ DbLens _mysql(
   }
 
   final procRows = _mysqlRows(sections, 'processlist');
-  if (procRows == null) errors[DbLensSection.sessions] = dbNotRead;
+  if (procRows == null) {
+    errors[DbLensSection.sessions] = dbNotRead;
+  } else if (_mysqlFailed(sections, 'processlist')) {
+    errors[DbLensSection.sessions] = dbNotAvailable;
+  }
   final sessions = <DbSession>[];
   for (final r in procRows ?? const <Map<String, String?>>[]) {
     if (sessions.length >= _maxSessions) break;
@@ -275,10 +305,20 @@ DbLens _mysql(
     // The stream ended before the fallback ran: whether this is a replica
     // is unknown.
     errors[DbLensSection.replication] = dbNotRead;
+  } else if (_mysqlFailed(sections, 'replica') &&
+      _mysqlFailed(sections, 'slave')) {
+    // Both statements failed (privilege, or neither exists): unknown, never
+    // "not a replica". One failing alone is an old or new server lacking
+    // that spelling; the other answered.
+    errors[DbLensSection.replication] = dbReplicationDenied;
   }
 
   final sizesRows = _mysqlRows(sections, 'sizes');
-  if (sizesRows == null) errors[DbLensSection.sizes] = dbNotRead;
+  if (sizesRows == null) {
+    errors[DbLensSection.sizes] = dbNotRead;
+  } else if (_mysqlFailed(sections, 'sizes')) {
+    errors[DbLensSection.sizes] = dbNotAvailable;
+  }
   final sizes = _topSizes([
     for (final r in sizesRows ?? const <Map<String, String?>>[])
       if (_text(r['name'], _maxName) case final n?)

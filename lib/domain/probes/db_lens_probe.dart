@@ -27,22 +27,27 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// (PostgreSQL). The plain leg runs the same argv; the sudo grant lines
 /// (Decision 2) are built from it, so it must stay byte-identical.
 ///
-/// MySQL: one `-e` holding every statement, each preceded by its marker row
-/// `SELECT 'kelola:<section>'`, joined with `; `. `--force` keeps going past
-/// a statement the server lacks; `-B` keeps headers and escapes line breaks.
+/// MySQL: one `-e` holding every statement, each section preceded by its
+/// marker row `SELECT 'kelola:<section>'` (once per run of entries with the
+/// same section), joined with `; `. `--force` keeps going past a statement
+/// the server lacks; `-B` escapes line breaks. `--skip-raw`,
+/// `--column-names` and `--skip-vertical` override an option file that
+/// would break that escaping or the header-mapped parse.
 ///
 /// PostgreSQL: a `-c` marker row before every statement's `-c`. No
-/// `ON_ERROR_STOP`, so one failing statement is a section error only.
+/// `ON_ERROR_STOP`, so one failing statement is a section error only. The
+/// connection string is one element with single spaces (sudoers-exact).
 List<String> dbClientArgv(DbEngine e, String client) => switch (e) {
   DbEngine.mysqlFamily => [
     client,
     '--force',
     '-B',
+    '--skip-raw',
+    '--column-names',
+    '--skip-vertical',
     '--connect-timeout=5',
     '-e',
-    mysqlLensStatements
-        .map((s) => "SELECT 'kelola:${s.section}'; ${s.sql}")
-        .join('; '),
+    _mysqlScript(),
   ],
   DbEngine.postgres => [
     client,
@@ -51,7 +56,7 @@ List<String> dbClientArgv(DbEngine e, String client) => switch (e) {
     '-t',
     '-q',
     '-d',
-    'postgres',
+    'dbname=postgres connect_timeout=5',
     for (final s in postgresLensStatements) ...[
       '-c',
       "SELECT 'kelola:${s.section}'",
@@ -60,6 +65,17 @@ List<String> dbClientArgv(DbEngine e, String client) => switch (e) {
     ],
   ],
 };
+
+String _mysqlScript() {
+  final parts = <String>[];
+  String? last;
+  for (final s in mysqlLensStatements) {
+    if (s.section != last) parts.add("SELECT 'kelola:${s.section}'");
+    parts.add(s.sql);
+    last = s.section;
+  }
+  return parts.join('; ');
+}
 
 /// M53 §8: one read-only exec behind the MariaDB / MySQL / PostgreSQL lens.
 /// No stored password, ever: the plain client first (`~/.my.cnf`,

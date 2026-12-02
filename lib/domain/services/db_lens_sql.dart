@@ -9,15 +9,28 @@
 ///   commands, option look-alikes). The hit ratio is computed in Dart, since
 ///   `*` is a sudoers wildcard;
 /// - PostgreSQL text that could hold a line break (names, query text) goes
-///   through `translate`, so host text can never start a line of its own.
+///   through `translate`, so host text can never start a line of its own;
+/// - no run of two or more spaces, no tab or line break: sudoers collapses
+///   unescaped whitespace runs in a command argument, while sudo compares
+///   the space-joined argv byte for byte. Space runs are built in SQL
+///   (`repeat(' ',4)`).
 library;
 
 /// Name columns: line breaks, tabs and `|` (the `-A` separator) to spaces.
-const _pgFlat = "chr(10)||chr(13)||chr(9)||chr(124),'    '";
+const _pgFlat = "chr(10)||chr(13)||chr(9)||chr(124),repeat(' ',4)";
+
+/// MySQL: the errors of the statement just before, as a `Level Code Message`
+/// table in the same section. With `--force` and stderr dropped, a failing
+/// statement would otherwise read as an empty result.
+const mysqlShowErrors = 'SHOW ERRORS';
 
 /// MariaDB / MySQL, run in one `--force -B` call (headers on; columns are
 /// mapped by name). `replica` is MySQL 8.0.22+ / MariaDB 10.5.1+; `slave`
-/// is the fallback for older servers.
+/// is the fallback for older servers (MySQL 8.4 dropped it).
+///
+/// Where an empty result is a real answer (sessions, replica, sizes), the
+/// statement is followed by [mysqlShowErrors] under the same section; an
+/// entry repeating the previous section gets no marker row of its own.
 const List<({String section, String sql})> mysqlLensStatements = [
   (section: 'version', sql: 'SELECT VERSION()'),
   (
@@ -42,8 +55,11 @@ const List<({String section, String sql})> mysqlLensStatements = [
         "WHERE COMMAND<>'Sleep' AND ID<>CONNECTION_ID() "
         'ORDER BY TIME DESC LIMIT 20',
   ),
+  (section: 'processlist', sql: mysqlShowErrors),
   (section: 'replica', sql: 'SHOW REPLICA STATUS'),
+  (section: 'replica', sql: mysqlShowErrors),
   (section: 'slave', sql: 'SHOW SLAVE STATUS'),
+  (section: 'slave', sql: mysqlShowErrors),
   (
     section: 'sizes',
     sql:
@@ -52,6 +68,7 @@ const List<({String section, String sql})> mysqlLensStatements = [
         "WHERE TABLE_SCHEMA NOT IN ('information_schema','performance_schema') "
         'GROUP BY TABLE_SCHEMA ORDER BY bytes DESC LIMIT 10',
   ),
+  (section: 'sizes', sql: mysqlShowErrors),
 ];
 
 /// PostgreSQL, run as several `-c` flags of one `psql -X -A -t -q` call,
@@ -74,7 +91,7 @@ const List<({String section, String sql})> postgresLensStatements = [
     sql:
         'SELECT pid,translate(usename,$_pgFlat),translate(datname,$_pgFlat),'
         "state,date_part('epoch',now()-query_start)::bigint,"
-        "translate(left(query,120),chr(10)||chr(13)||chr(9),'   ') "
+        "translate(left(query,120),chr(10)||chr(13)||chr(9),repeat(' ',3)) "
         'FROM pg_stat_activity '
         "WHERE state<>'idle' AND backend_type='client backend' "
         'AND pid<>pg_backend_pid() ORDER BY query_start LIMIT 20',

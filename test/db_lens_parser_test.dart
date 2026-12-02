@@ -79,6 +79,19 @@ void main() {
       expect(r.lagSeconds, 45);
       expect(r.isStandby, isFalse);
       expect(lens.connections, 140);
+      expect(lens.isReplica, isTrue);
+    });
+
+    test('the idle replica applier (system user, Query, no text) is no '
+        'long query', () {
+      final applier = lens.sessions.singleWhere((s) => s.id == 15);
+      expect(applier.command, 'Query');
+      expect(applier.time, const Duration(seconds: 86400));
+      expect(applier.runningQuery, isFalse);
+      expect(
+        lens.findings.map((f) => f.kind),
+        isNot(contains(DbFindingKind.longQuery)),
+      );
     });
 
     test('a missing replica section with slave present uses slave', () {
@@ -101,6 +114,92 @@ void main() {
       expect(r.ioRunning, isFalse);
       expect(r.sqlRunning, isTrue);
       expect(r.lagSeconds, isNull);
+    });
+  });
+
+  group('MySQL failed statements are section errors, never empty', () {
+    const t = '\t';
+    const err = '|Level${t}Code${t}Message';
+    String out(List<String> replica, List<String> slave) => [
+      '@leg=plain',
+      '|kelola:version',
+      '|kelola:version',
+      '|VERSION()',
+      '|10.6.18-MariaDB',
+      '|kelola:replica',
+      '|kelola:replica',
+      ...replica,
+      '|kelola:slave',
+      '|kelola:slave',
+      ...slave,
+      '|kelola:sizes',
+      '|kelola:sizes',
+    ].join('\n');
+
+    test('both fail: section error, replica null, not "primary"', () {
+      final lens = parse(fixture('mariadb_repl_denied_lens.txt'));
+      expect(lens.replica, isNull);
+      expect(lens.sectionErrors[DbLensSection.replication], dbReplicationDenied);
+      expect(
+        dbReplicationDenied,
+        'Could not read replication status '
+        '(needs REPLICATION CLIENT or SLAVE MONITOR)',
+      );
+      expect(lens.isReplica, isNull);
+      expect(lens.version, isNotNull);
+      expect(lens.sizes, hasLength(1));
+      // The SHOW ERRORS rows are not read as replica rows.
+      expect(lens.findings.map((f) => f.kind), isNot(contains(DbFindingKind.replicaStopped)));
+    });
+
+    test('REPLICA fails, SLAVE answers (older server): parsed, no error', () {
+      final lens = parse(
+        out(
+          [err, '|Error${t}1064${t}You have an error in your SQL syntax'],
+          [
+            '|Slave_IO_Running${t}Slave_SQL_Running${t}Seconds_Behind_Master',
+            '|Yes${t}Yes${t}3',
+          ],
+        ),
+      );
+      expect(lens.replica!.ioRunning, isTrue);
+      expect(lens.replica!.lagSeconds, 3);
+      expect(lens.sectionErrors.containsKey(DbLensSection.replication), isFalse);
+      expect(lens.isReplica, isTrue);
+    });
+
+    test('REPLICA empty, SLAVE gone (MySQL 8.4): not a replica', () {
+      final lens = parse(
+        out([], [err, '|Error${t}1064${t}You have an error in your SQL syntax']),
+      );
+      expect(lens.replica, isNull);
+      expect(lens.sectionErrors.containsKey(DbLensSection.replication), isFalse);
+      expect(lens.isReplica, isFalse);
+    });
+
+    test('a failed processlist or sizes is an error', () {
+      final lens = parse(
+        [
+          '@leg=plain',
+          '|kelola:processlist',
+          '|kelola:processlist',
+          err,
+          '|Error${t}1227${t}Access denied',
+          '|kelola:sizes',
+          '|kelola:sizes',
+          err,
+          '|Error${t}1227${t}Access denied',
+        ].join('\n'),
+      );
+      expect(lens.sectionErrors[DbLensSection.sessions], dbNotAvailable);
+      expect(lens.sectionErrors[DbLensSection.sizes], dbNotAvailable);
+    });
+
+    test('a warning-only SHOW ERRORS table is not a failure', () {
+      final lens = parse(
+        out([err, '|Warning${t}1287${t}deprecated'], []),
+      );
+      expect(lens.isReplica, isFalse);
     });
   });
 
@@ -156,6 +255,7 @@ void main() {
           {dbNeedsAccess},
         );
         expect(dbNeedsAccess, 'Needs database access');
+        expect(lens.sudoRefused, leg == 'nosudo');
       }
     });
 

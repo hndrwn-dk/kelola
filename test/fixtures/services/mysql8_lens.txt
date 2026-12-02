@@ -23,7 +23,7 @@
 |kelola:processlist
 |ID	USER	DB	COMMAND	TIME	STATE	LEFT(INFO,120)
 |14	system user	NULL	Connect	7100	Waiting for source to send event	NULL
-|15	system user	NULL	Query	1	Replica has read all relay log; waiting for more updates	NULL
+|15	system user	NULL	Query	86400	Replica has read all relay log; waiting for more updates	NULL
 |kelola:replica
 |kelola:replica
 |Replica_IO_State	Source_Host	Source_User	Source_Port	Replica_IO_Running	Replica_SQL_Running	Last_Errno	Last_Error	Seconds_Behind_Source	Last_IO_Error	Last_SQL_Error

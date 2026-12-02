@@ -44,9 +44,13 @@ class DbSession {
   /// At most 120 characters (cut in the SQL), one line.
   final String? query;
 
-  /// Whether this session is running a statement now (MySQL `Query`,
-  /// PostgreSQL `active`): replication and daemon threads never are.
-  bool get runningQuery => command != null ? command == 'Query' : state == 'active';
+  /// Whether this session is running a statement now (MySQL `Query` with
+  /// query text, PostgreSQL `active`). Replication and daemon threads never
+  /// are: MySQL 8's replica applier is `system user` / `Query` with no text
+  /// and a TIME counting since the last event.
+  bool get runningQuery => command != null
+      ? command == 'Query' && query != null && user != 'system user'
+      : state == 'active';
 }
 
 /// This server as a replica. MySQL fills [ioRunning] / [sqlRunning];
@@ -114,11 +118,18 @@ const dbNotRead = 'Not read';
 /// The statement ran but returned nothing usable.
 const dbNotAvailable = 'Not available';
 
+/// MySQL: both `SHOW REPLICA STATUS` and `SHOW SLAVE STATUS` failed, so
+/// whether this server is a replica is unknown.
+const dbReplicationDenied =
+    'Could not read replication status '
+    '(needs REPLICATION CLIENT or SLAVE MONITOR)';
+
 class DbLens {
   DbLens({
     required this.id,
     required this.readAt,
     this.leg,
+    this.sudoRefused = false,
     this.unitState,
     this.version,
     this.uptime,
@@ -141,6 +152,11 @@ class DbLens {
   /// The access leg that answered; `denied` when none did; null when the
   /// lens did not run (a container) or printed nothing.
   final DbAccess? leg;
+
+  /// With [leg] `denied`: true when `sudo -n` itself refused (Enable Kelola
+  /// sudo would help); false when sudo ran and the database refused root, or
+  /// the sudo leg was not allowed.
+  final bool sudoRefused;
 
   /// The unit's state from detection (`active`, `failed`, ...); null =
   /// unknown.
@@ -184,6 +200,17 @@ class DbLens {
   }
 
   bool get _reached => leg == DbAccess.plain || leg == DbAccess.sudo;
+
+  /// Whether this server is a replica / standby: null when unknown (no leg,
+  /// or the replication section is an error). Never read "primary" from a
+  /// null [replica] alone.
+  bool? get isReplica {
+    if (replica != null) return true;
+    if (!_reached || sectionErrors.containsKey(DbLensSection.replication)) {
+      return null;
+    }
+    return false;
+  }
 
   /// Worst finding (facts never count). Healthy only when a leg answered
   /// with a version; otherwise [HealthStatus.unknown].

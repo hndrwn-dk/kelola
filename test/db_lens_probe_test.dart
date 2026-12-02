@@ -44,10 +44,20 @@ void main() {
         'status',
         'vars',
         'processlist',
+        'processlist',
+        'replica',
         'replica',
         'slave',
+        'slave',
+        'sizes',
         'sizes',
       ]);
+      // Where empty is an answer, SHOW ERRORS follows in the same section.
+      for (final s in ['processlist', 'replica', 'slave', 'sizes']) {
+        final run = mysqlLensStatements.where((e) => e.section == s).toList();
+        expect(run.last.sql, mysqlShowErrors, reason: s);
+      }
+      expect(mysqlShowErrors, 'SHOW ERRORS');
       expect(postgresLensStatements.map((s) => s.section), [
         'version',
         'start',
@@ -70,6 +80,24 @@ void main() {
           expect(tok.startsWith('-'), isFalse, reason: '${s.section}: $tok');
         }
       }
+    });
+
+    test('no whitespace runs, tabs or line breaks (sudoers collapses them)',
+        () {
+      final bad = RegExp(r'  |[\t\n\r]');
+      for (final s in all) {
+        expect(bad.hasMatch(s.sql), isFalse, reason: s.section);
+      }
+      for (final e in DbEngine.values) {
+        for (final client in ['mysql', '/usr/bin/psql']) {
+          for (final a in dbClientArgv(e, client)) {
+            expect(bad.hasMatch(a), isFalse, reason: '$e: $a');
+          }
+        }
+      }
+      final act = postgresLensStatements.firstWhere((s) => s.section == 'activity');
+      expect(act.sql, contains("repeat(' ',3)"));
+      expect(act.sql, contains("repeat(' ',4)"));
     });
 
     test('metadata only: every FROM is a catalog or stats view', () {
@@ -104,27 +132,61 @@ void main() {
   });
 
   group('dbClientArgv', () {
-    test('MySQL: one -e with marker rows joined by "; "', () {
+    test('MySQL: one -e, a marker row per section, joined by "; "', () {
       final argv = dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb');
-      expect(argv.take(5), [
+      expect(argv.take(8), [
         '/usr/bin/mariadb',
         '--force',
         '-B',
+        '--skip-raw',
+        '--column-names',
+        '--skip-vertical',
         '--connect-timeout=5',
         '-e',
       ]);
-      expect(argv, hasLength(6));
+      expect(argv, hasLength(9));
+      String sql(String section) => mysqlLensStatements
+          .firstWhere((s) => s.section == section)
+          .sql;
       expect(
         argv.last,
-        mysqlLensStatements
-            .map((s) => "SELECT 'kelola:${s.section}'; ${s.sql}")
-            .join('; '),
+        [
+          "SELECT 'kelola:version'",
+          sql('version'),
+          "SELECT 'kelola:status'",
+          sql('status'),
+          "SELECT 'kelola:vars'",
+          sql('vars'),
+          "SELECT 'kelola:processlist'",
+          sql('processlist'),
+          'SHOW ERRORS',
+          "SELECT 'kelola:replica'",
+          'SHOW REPLICA STATUS',
+          'SHOW ERRORS',
+          "SELECT 'kelola:slave'",
+          'SHOW SLAVE STATUS',
+          'SHOW ERRORS',
+          "SELECT 'kelola:sizes'",
+          sql('sizes'),
+          'SHOW ERRORS',
+        ].join('; '),
       );
+      for (final s in {for (final e in mysqlLensStatements) e.section}) {
+        expect("SELECT 'kelola:$s'".allMatches(argv.last), hasLength(1));
+      }
     });
 
     test('PostgreSQL: a marker -c before every statement', () {
       final argv = dbClientArgv(DbEngine.postgres, 'psql');
-      expect(argv.take(7), ['psql', '-X', '-A', '-t', '-q', '-d', 'postgres']);
+      expect(argv.take(7), [
+        'psql',
+        '-X',
+        '-A',
+        '-t',
+        '-q',
+        '-d',
+        'dbname=postgres connect_timeout=5',
+      ]);
       expect(argv.skip(7).toList(), [
         for (final s in postgresLensStatements) ...[
           '-c',
