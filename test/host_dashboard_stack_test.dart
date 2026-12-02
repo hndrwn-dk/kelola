@@ -30,6 +30,7 @@ import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/services/stack_label.dart';
 import 'package:kelola/domain/widget/home_widget_snapshot.dart';
+import 'package:kelola/presentation/screens/db_lens_screen.dart';
 import 'package:kelola/presentation/screens/host_dashboard_screen.dart';
 import 'package:kelola/presentation/screens/web_lens_screen.dart';
 import 'package:kelola/presentation/services/stack_section.dart';
@@ -737,6 +738,33 @@ void main() {
       final screen = tester.widget<WebLensScreen>(find.byType(WebLensScreen));
       expect(screen.hostId, host.id);
       expect(screen.service.id, ServiceId.nginx);
+      await dispose(tester);
+    });
+
+    testWidgets('tap on a host database opens the database lens; PHP-FPM '
+        'stays put', (tester) async {
+      const mariadb = DetectedService(
+        id: ServiceId.mariadb,
+        state: ServiceState.running,
+        unit: 'mariadb.service',
+      );
+      await lenses().write(
+        host.id,
+        _detection(const [
+          mariadb,
+          DetectedService(id: ServiceId.phpFpm, state: ServiceState.running),
+        ], at: DateTime.now().toUtc()),
+      );
+      await pumpDashboard(tester);
+      await tester.tap(find.text('PHP-FPM'));
+      await frames(tester);
+      expect(find.byType(DbLensScreen), findsNothing);
+      expect(find.byType(WebLensScreen), findsNothing);
+      await tester.tap(find.text('MariaDB'));
+      await frames(tester);
+      final screen = tester.widget<DbLensScreen>(find.byType(DbLensScreen));
+      expect(screen.hostId, host.id);
+      expect(screen.service.id, ServiceId.mariadb);
       await dispose(tester);
     });
   });

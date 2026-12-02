@@ -49,6 +49,7 @@ import 'package:kelola/presentation/screens/terminal_sheet.dart';
 import 'package:kelola/presentation/screens/snippets_screen.dart';
 import 'package:kelola/presentation/screens/tunnels_screen.dart';
 import 'package:kelola/presentation/screens/units_screen.dart';
+import 'package:kelola/presentation/screens/db_lens_screen.dart';
 import 'package:kelola/presentation/screens/web_lens_screen.dart';
 import 'package:kelola/presentation/services/stack_section.dart';
 import 'package:kelola/presentation/screens/kubernetes_home_screen.dart';
@@ -650,10 +651,14 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
                   ? null
                   : stackLabelFor(_stack!, apacheModPhp: _apacheModPhp),
               now: DateTime.now(),
-              // DB and PHP-FPM screens arrive in later M53 tasks.
+              // The PHP-FPM screen arrives in a later M53 task.
               onOpen: (service) {
-                if (descriptorFor(service.id).family == ServiceFamily.web) {
+                final family = descriptorFor(service.id).family;
+                if (family == ServiceFamily.web) {
                   _open((id) => WebLensScreen(hostId: id, service: service));
+                } else if (family == ServiceFamily.database &&
+                    !service.inContainer) {
+                  _open((id) => DbLensScreen(hostId: id, service: service));
                 }
               },
               onOpenContainers: () =>
