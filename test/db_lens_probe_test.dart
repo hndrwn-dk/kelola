@@ -151,28 +151,52 @@ void main() {
       expect(
         argv.last,
         [
-          "SELECT 'kelola:version'",
+          mysqlMarkerSql('version'),
           sql('version'),
-          "SELECT 'kelola:status'",
+          mysqlMarkerSql('status'),
           sql('status'),
-          "SELECT 'kelola:vars'",
+          mysqlMarkerSql('vars'),
           sql('vars'),
-          "SELECT 'kelola:processlist'",
+          mysqlMarkerSql('processlist'),
           sql('processlist'),
           'SHOW ERRORS',
-          "SELECT 'kelola:replica'",
+          mysqlMarkerSql('replica'),
           'SHOW REPLICA STATUS',
           'SHOW ERRORS',
-          "SELECT 'kelola:slave'",
+          mysqlMarkerSql('slave'),
           'SHOW SLAVE STATUS',
           'SHOW ERRORS',
-          "SELECT 'kelola:sizes'",
+          mysqlMarkerSql('sizes'),
           sql('sizes'),
           'SHOW ERRORS',
         ].join('; '),
       );
       for (final s in {for (final e in mysqlLensStatements) e.section}) {
         expect("SELECT 'kelola:$s'".allMatches(argv.last), hasLength(1));
+      }
+    });
+
+    test('MySQL markers read a table, so they clear stale diagnostics', () {
+      expect(
+        mysqlMarkerSql('slave'),
+        "SELECT 'kelola:slave' FROM information_schema.ENGINES LIMIT 1",
+      );
+      final from = RegExp(r'\bFROM\s+([A-Za-z_.]+)', caseSensitive: false);
+      for (final e in mysqlLensStatements) {
+        final m = mysqlMarkerSql(e.section);
+        for (final ch in ['*', '?', '[', ']', r'\', '!', '#', '"', ';']) {
+          expect(m.contains(ch), isFalse, reason: '$m: $ch');
+        }
+        expect(m.contains('--'), isFalse);
+        expect(m.contains('  '), isFalse);
+        expect(
+          m.split(' ').any((t) => t.startsWith('-')),
+          isFalse,
+        );
+        expect(
+          from.firstMatch(m)!.group(1)!.toLowerCase(),
+          startsWith('information_schema.'),
+        );
       }
     });
 

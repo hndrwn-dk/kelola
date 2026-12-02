@@ -145,12 +145,32 @@ List<String>? _mysqlData(Map<String, List<String>> sections, String name) {
 
 /// Whether the section's `SHOW ERRORS` table holds an `Error` row: the
 /// statement failed, so its empty result means nothing.
-bool _mysqlFailed(Map<String, List<String>> sections, String name) {
+bool _mysqlFailed(Map<String, List<String>> sections, String name) =>
+    _mysqlErrorRows(sections, name).isNotEmpty;
+
+/// The `Error` rows of the section's `SHOW ERRORS` table.
+List<String> _mysqlErrorRows(Map<String, List<String>> sections, String name) {
   final lines = sections[name];
-  if (lines == null) return false;
+  if (lines == null) return const [];
   final i = lines.indexOf(_errorsHeader);
-  if (i < 0) return false;
-  return lines.skip(i + 1).any((l) => l.startsWith('Error\t'));
+  if (i < 0) return const [];
+  return [
+    for (final l in lines.skip(i + 1))
+      if (l.startsWith('Error\t')) l,
+  ];
+}
+
+/// Whether `SHOW SLAVE STATUS` failed. Defensive, beside the table-reading
+/// markers: a parse error (1064) row identical to the replica section's is
+/// the replica error left in the diagnostics area, not a new one (a real
+/// 1064 for SLAVE names `SLAVE STATUS`, so its text differs). A repeated
+/// privilege error (1227) is real: both spellings are one command.
+bool _mysqlSlaveFailed(Map<String, List<String>> sections) {
+  final stale = {
+    for (final r in _mysqlErrorRows(sections, 'replica'))
+      if (r.startsWith('Error\t1064\t')) r,
+  };
+  return _mysqlErrorRows(sections, 'slave').any((r) => !stale.contains(r));
 }
 
 /// Rows of a `-B` section with headers, keyed by lower-case column name;
@@ -306,7 +326,7 @@ DbLens _mysql(
     // is unknown.
     errors[DbLensSection.replication] = dbNotRead;
   } else if (_mysqlFailed(sections, 'replica') &&
-      _mysqlFailed(sections, 'slave')) {
+      _mysqlSlaveFailed(sections)) {
     // Both statements failed (privilege, or neither exists): unknown, never
     // "not a replica". One failing alone is an old or new server lacking
     // that spelling; the other answered.

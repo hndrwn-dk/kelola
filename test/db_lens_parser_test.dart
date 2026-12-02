@@ -177,6 +177,53 @@ void main() {
       expect(lens.isReplica, isFalse);
     });
 
+    test('REPLICA 1064, SLAVE empty with the same repeated Error row '
+        '(stale diagnostics): no section error, not a replica', () {
+      const e1064 =
+          "|Error${t}1064${t}You have an error in your SQL syntax; check the "
+          'manual that corresponds to your MariaDB server version for the '
+          "right syntax to use near 'REPLICA STATUS' at line 1";
+      final lens = parse(out([err, e1064], [err, e1064]));
+      expect(lens.sectionErrors.containsKey(DbLensSection.replication), isFalse);
+      expect(lens.replica, isNull);
+      expect(lens.isReplica, isFalse);
+    });
+
+    test('a repeated privilege error is real: both denied', () {
+      const e1227 =
+          '|Error${t}1227${t}Access denied; you need (at least one of) the '
+          'SUPER, SLAVE MONITOR privilege(s) for this operation';
+      final lens = parse(out([err, e1227], [err, e1227]));
+      expect(lens.sectionErrors[DbLensSection.replication], dbReplicationDenied);
+      expect(lens.isReplica, isNull);
+    });
+
+    test('a processlist error does not mark replica / slave failed', () {
+      final lens = parse(
+        [
+          '@leg=plain',
+          '|kelola:version',
+          '|kelola:version',
+          '|VERSION()',
+          '|10.4.33-MariaDB',
+          '|kelola:processlist',
+          '|kelola:processlist',
+          err,
+          '|Error${t}1227${t}Access denied',
+          '|kelola:replica',
+          '|kelola:replica',
+          '|kelola:slave',
+          '|kelola:slave',
+          '|kelola:sizes',
+          '|kelola:sizes',
+        ].join('\n'),
+      );
+      expect(lens.sectionErrors[DbLensSection.sessions], dbNotAvailable);
+      expect(lens.sectionErrors.containsKey(DbLensSection.replication), isFalse);
+      expect(lens.sectionErrors.containsKey(DbLensSection.sizes), isFalse);
+      expect(lens.isReplica, isFalse);
+    });
+
     test('a failed processlist or sizes is an error', () {
       final lens = parse(
         [

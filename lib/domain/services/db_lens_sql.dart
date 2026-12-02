@@ -24,6 +24,15 @@ const _pgFlat = "chr(10)||chr(13)||chr(9)||chr(124),repeat(' ',4)";
 /// statement would otherwise read as an empty result.
 const mysqlShowErrors = 'SHOW ERRORS';
 
+/// MySQL: the tail of every marker row, `SELECT 'kelola:<section>' ` +
+/// this. MariaDB (and MySQL 5.6) clear the diagnostics area only on a
+/// statement that uses a table or raises a message; a table-less marker
+/// would let one section's error reappear in the next section's
+/// [mysqlShowErrors]. `information_schema.ENGINES` is readable by every
+/// user and never empty. No alias: the column header repeats the marker,
+/// which the parser skips.
+const mysqlMarkerFrom = 'FROM information_schema.ENGINES LIMIT 1';
+
 /// MariaDB / MySQL, run in one `--force -B` call (headers on; columns are
 /// mapped by name). `replica` is MySQL 8.0.22+ / MariaDB 10.5.1+; `slave`
 /// is the fallback for older servers (MySQL 8.4 dropped it).

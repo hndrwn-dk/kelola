@@ -28,7 +28,8 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// (Decision 2) are built from it, so it must stay byte-identical.
 ///
 /// MySQL: one `-e` holding every statement, each section preceded by its
-/// marker row `SELECT 'kelola:<section>'` (once per run of entries with the
+/// marker row `SELECT 'kelola:<section>' FROM information_schema.ENGINES
+/// LIMIT 1` ([mysqlMarkerSql]; once per run of entries with the
 /// same section), joined with `; `. `--force` keeps going past a statement
 /// the server lacks; `-B` escapes line breaks. `--skip-raw`,
 /// `--column-names` and `--skip-vertical` override an option file that
@@ -66,11 +67,16 @@ List<String> dbClientArgv(DbEngine e, String client) => switch (e) {
   ],
 };
 
+/// The MySQL marker row for [section]; it reads a table so it clears stale
+/// diagnostics (see [mysqlMarkerFrom]).
+String mysqlMarkerSql(String section) =>
+    "SELECT 'kelola:$section' $mysqlMarkerFrom";
+
 String _mysqlScript() {
   final parts = <String>[];
   String? last;
   for (final s in mysqlLensStatements) {
-    if (s.section != last) parts.add("SELECT 'kelola:${s.section}'");
+    if (s.section != last) parts.add(mysqlMarkerSql(s.section));
     parts.add(s.sql);
     last = s.section;
   }
