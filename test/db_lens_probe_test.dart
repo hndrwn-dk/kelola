@@ -28,7 +28,11 @@ String cmd(
 /// Every `sudo` invocation outside the refusal check (which names sudo in
 /// `command -v sudo` and its grep pattern).
 Iterable<String> sudoCalls(String c) => RegExp(r'(?<![\w@=-])sudo\b[^\n]*')
-    .allMatches(c.replaceAll(webSudoRefusedCondition('r', 'e'), ''))
+    .allMatches(
+      c
+          .replaceAll(webSudoRefusedCondition('r', 'e'), '')
+          .replaceAll(dbSudoMissingCondition, ''),
+    )
     .map((m) => m.group(0)!);
 
 void main() {
@@ -262,6 +266,12 @@ void main() {
       expect(c, contains('@leg=sudo'));
       expect(c, contains('@leg=nosudo'));
       expect(c, contains(webSudoRefusedCondition('r', 'e')));
+      // E4: a host without sudo is told apart, before the refusal check.
+      expect(c, contains('if $dbSudoMissingCondition; then echo @leg=nosudobin'));
+      expect(
+        c.indexOf('@leg=nosudobin'),
+        lessThan(c.indexOf(webSudoRefusedCondition('r', 'e'))),
+      );
     });
 
     test('Postgres sudo runs as postgres', () {

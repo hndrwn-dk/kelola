@@ -130,6 +130,7 @@ class DbLens {
     required this.readAt,
     this.leg,
     this.sudoRefused = false,
+    this.sudoMissing = false,
     this.unitState,
     this.version,
     this.uptime,
@@ -157,6 +158,10 @@ class DbLens {
   /// sudo would help); false when sudo ran and the database refused root, or
   /// the sudo leg was not allowed.
   final bool sudoRefused;
+
+  /// With [leg] `denied`: the host has no `sudo` at all, so neither Enable
+  /// Kelola sudo nor the sudo leg can help (E4).
+  final bool sudoMissing;
 
   /// The unit's state from detection (`active`, `failed`, ...); null =
   /// unknown.

@@ -22,11 +22,15 @@ import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/probe_scope.dart';
 import 'package:kelola/domain/probes/sudo_flavor_probe.dart';
+import 'package:kelola/domain/probes/sudoers_install_probe.dart';
 import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/lens_memo.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/sudo/sudo_flavor.dart';
+import 'package:kelola/domain/sudo/sudoers_escape.dart';
+import 'package:kelola/domain/sudo/sudoers_install_script.dart';
+import 'package:kelola/domain/sudo/web_sudoers_grant.dart';
 import 'package:kelola/presentation/screens/db_lens_screen.dart';
 import 'package:kelola/providers.dart';
 
@@ -124,12 +128,17 @@ DbLens _okLens({
       sectionErrors: sectionErrors,
     );
 
-DbLens _denied({bool sudoRefused = true, ServiceId id = ServiceId.mariadb}) =>
+DbLens _denied({
+  bool sudoRefused = true,
+  bool sudoMissing = false,
+  ServiceId id = ServiceId.mariadb,
+}) =>
     DbLens(
       id: id,
       readAt: DateTime.now().toUtc(),
       leg: DbAccess.denied,
       sudoRefused: sudoRefused,
+      sudoMissing: sudoMissing,
       unitState: 'active',
       sectionErrors: {
         for (final s in DbLensSection.values) s: dbNeedsAccess,
@@ -570,6 +579,89 @@ void main() {
       await dispose(tester);
     });
 
+    group('E4: needs access after a cached denied', () {
+      Future<ServiceLensStore> deniedStore() async {
+        final store = ServiceLensStore.memory();
+        await store.updateMemo(
+          host.id,
+          (m) => m.copyWith(dbAccess: {ServiceId.mariadb: DbAccess.denied}),
+        );
+        return store;
+      }
+
+      testWidgets('sudo not tried: reads the flavor, offers Enable and Try '
+          'again', (tester) async {
+        final store = await deniedStore();
+        pool.lensFor = (p) => _denied(sudoRefused: false);
+        await pumpLens(tester, store: store);
+        expect(pool.dbCommands.single, isNot(contains('sudo')));
+        expect(pool.probes.whereType<SudoFlavorProbe>(), hasLength(1));
+        final err = tester.widget<ActionableError>(find.byType(ActionableError));
+        expect(err.body, contains('Sudo was not tried'));
+        expect(err.body, isNot(contains('refused the root socket login')));
+        expect(find.widgetWithText(ServiceRow, dbEnableSudoLabel), findsOneWidget);
+        expect(find.widgetWithText(ServiceRow, dbTryAgainLabel), findsOneWidget);
+        await dispose(tester);
+      });
+
+      testWidgets('sudo not tried on sudo-rs: the classic-sudo copy, no '
+          'Enable', (tester) async {
+        final store = await deniedStore();
+        pool.flavor = const SudoRs('0.2.13');
+        pool.lensFor = (p) => _denied(sudoRefused: false);
+        await pumpLens(tester, store: store);
+        expect(find.text(dbSudoRsCopy), findsOneWidget);
+        expect(find.text(dbEnableSudoLabel), findsNothing);
+        expect(find.widgetWithText(ServiceRow, dbTryAgainLabel), findsOneWidget);
+        await dispose(tester);
+      });
+
+      testWidgets('no sudo binary: its own copy, no Enable', (tester) async {
+        final store = ServiceLensStore.memory();
+        pool.lensFor = (p) => _denied(sudoRefused: false, sudoMissing: true);
+        await pumpLens(tester, store: store);
+        final err = tester.widget<ActionableError>(find.byType(ActionableError));
+        expect(err.body, contains('sudo is not installed on this host.'));
+        expect(err.body, isNot(contains('refused the root socket login')));
+        expect(find.text(dbEnableSudoLabel), findsNothing);
+        expect(pool.probes.whereType<SudoFlavorProbe>(), isEmpty);
+        await dispose(tester);
+      });
+
+      testWidgets('Enable from the lens writes the database line, then reads '
+          'again with sudo', (tester) async {
+        final store = await deniedStore();
+        pool.lensFor = (p) => p.allowSudo
+            ? _okLens(leg: DbAccess.sudo)
+            : _denied(sudoRefused: false);
+        await pumpLens(tester, store: store);
+        await tester.tap(find.widgetWithText(ServiceRow, dbEnableSudoLabel));
+        await frames(tester, 12);
+        await tester.tap(find.widgetWithText(FilledButton, 'Review and apply'));
+        await frames(tester, 8);
+        expect(
+          find.textContaining(
+            'Also adds exact read-only lines for the MariaDB lens',
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+        await frames(tester, 8);
+        await tester.enterText(find.byType(TextField), 's3cret');
+        await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+        await frames(tester, 40);
+        final grant = pool.probes.whereType<WebSudoersGrantProbe>().single;
+        expect(grant.grant.id, ServiceId.mariadb);
+        expect(grant.grant.lines, [
+          'hendra ALL=(root) NOPASSWD: '
+              '${sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb'))}',
+        ]);
+        // Read again with sudo once the line is in.
+        expect(pool.dbCommands.last, contains('sudo -n'));
+        await dispose(tester);
+      });
+    });
+
     testWidgets('a read-only host gets no Enable', (tester) async {
       await repo.setReadOnly(host.id, true);
       final store = ServiceLensStore.memory();
@@ -770,6 +862,13 @@ class _Pool extends SshSessionPool {
     }
     if (probe is SudoFlavorProbe) {
       return flavor as T;
+    }
+    if (probe is SudoersFileExistsProbe) return false as T;
+    if (probe is SudoersInstallProbe) {
+      return const SudoersInstallResult(ok: true) as T;
+    }
+    if (probe is WebSudoersGrantProbe) {
+      return probe.parse(webGrantOkMarker, '', 0);
     }
     throw StateError('unexpected probe ${probe.runtimeType}');
   }

@@ -4380,6 +4380,35 @@ cp "\$src" "\$dst"''');
       );
     });
 
+    test('E2: the grant audit title names the service', () {
+      final cases = <(ServiceId, Map<String, String>, String)>[
+        (ServiceId.nginx, const {'nginx': '/usr/sbin/nginx'}, 'nginx'),
+        (ServiceId.apache, const {'apachectl': '/usr/sbin/apachectl'}, 'Apache'),
+        (
+          ServiceId.phpFpm,
+          const {'php-fpm8.3': '/usr/sbin/php-fpm8.3'},
+          'PHP-FPM',
+        ),
+        (ServiceId.mariadb, const {'mariadb': '/usr/bin/mariadb'}, 'MariaDB'),
+        (ServiceId.mysql, const {'mysql': '/usr/bin/mysql'}, 'MySQL'),
+        (ServiceId.postgres, const {'psql': '/usr/bin/psql'}, 'PostgreSQL'),
+      ];
+      for (final (id, bins, label) in cases) {
+        final g = WebSudoersGrant.tryCreate(
+          user: 'hendr',
+          id: id,
+          binaries: bins,
+          unit: id == ServiceId.phpFpm ? 'php8.3-fpm.service' : null,
+          flavor: classic,
+        )!;
+        expect(
+          WebSudoersGrantProbe(g).auditTitle,
+          'Allowed $label lens reads without a password',
+          reason: '$id',
+        );
+      }
+    });
+
     test('PostgreSQL: one exact line, run as postgres', () {
       final lines = webGrantLines(
         user: 'hendr',

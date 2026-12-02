@@ -59,6 +59,20 @@ String kelolaSudoRuleShortCommand(String line) {
       : '${cmd.substring(0, kelolaSudoRuleShortMax)}…';
 }
 
+/// Longest command typed whole to remove its line
+/// ([kelolaSudoRuleConfirmToken]).
+const kelolaSudoRuleTokenMax = 120;
+
+/// What the user types to remove [line] (E1): its command, or for a command
+/// over [kelolaSudoRuleTokenMax] characters (the M53 database lines) the
+/// program's name (`psql`, `mariadb`, `mysql`).
+String kelolaSudoRuleConfirmToken(String line) {
+  final cmd = kelolaSudoRuleCommand(line);
+  if (cmd.length <= kelolaSudoRuleTokenMax) return cmd;
+  final bin = cmd.split(' ').first;
+  return bin.substring(bin.lastIndexOf('/') + 1);
+}
+
 /// The run-as user of a file line (`<user> ALL=(<runas>) NOPASSWD: …`), or
 /// null for a bare command (a listing line).
 String? _ruleRunAs(String line) {
@@ -161,12 +175,16 @@ String describeKelolaSudoRule(String lineOrCommand) {
   final raw = kelolaSudoRuleCommand(lineOrCommand);
   // M53: the database lines, before the listing escapes are touched (their
   // SQL holds `,` `:` `=`). A line's run-as user must be the one Kelola
-  // writes: root for MySQL, postgres for psql.
+  // writes: root for MySQL, postgres for psql. A bare command (a listing,
+  // which drops the run-as) never claims "as postgres" (E3).
   final db = _kelolaDbRule(raw);
   if (db != null) {
     final runAs = _ruleRunAs(lineOrCommand);
-    if (db.engine == DbEngine.postgres && (runAs ?? 'postgres') == 'postgres') {
+    if (db.engine == DbEngine.postgres && runAs == 'postgres') {
       return 'Read PostgreSQL status as postgres (metadata only)';
+    }
+    if (db.engine == DbEngine.postgres && runAs == null) {
+      return 'Read PostgreSQL status (metadata only)';
     }
     if (db.engine == DbEngine.mysqlFamily && (runAs ?? 'root') == 'root') {
       // The SQL is the same for both; only `mariadb` names the server.

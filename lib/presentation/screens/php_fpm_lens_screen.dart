@@ -82,6 +82,33 @@ WebSudoersGrant? phpFpmReadGrant({
   );
 }
 
+/// E5: whether a loaded [lens] offers Enable Kelola sudo, per failing
+/// section, as `webLensReadGrantOffer` does for the web lenses: the config
+/// test refused by `sudo -n` needs the `-t` line, a log without access the
+/// `tail -n 200` line (which needs the tail path the read printed and a
+/// log path a rule can hold). A line for some other section is no reason.
+bool phpFpmLensReadGrantOffer({
+  required Host host,
+  required DetectedService service,
+  required HostFacts? facts,
+  required PhpFpmLens lens,
+}) {
+  final errors = lens.sectionErrors;
+  final config = errors[PhpFpmSection.configTest] == webConfigTestNoSudo;
+  final log = errors[PhpFpmSection.errorLog] == phpFpmLogNoAccess;
+  if (!config && !log) return false;
+  final lines =
+      phpFpmReadGrantFor(
+        host: host,
+        service: service,
+        facts: facts,
+        lens: lens,
+      ) ??
+      const <String>[];
+  return (config && lines.any((l) => l.endsWith(' -t'))) ||
+      (log && lines.any((l) => l.contains(' -n 200 ')));
+}
+
 /// Pools stat: `unknown` when no pool was found and the pool files could
 /// not be read.
 String phpFpmPoolsValue(PhpFpmLens l) {
@@ -392,7 +419,7 @@ class _PhpFpmLensScreenState extends ConsumerState<PhpFpmLensScreen> {
   /// - the reload leg on systemd: the per-unit grant;
   /// - the reload leg on OpenRC: nothing.
   /// A read-only host gets no grant at all.
-  Widget _sudoAwareError(String message) {
+  Widget _sudoAwareError(String message, {PhpFpmLens? fromLens}) {
     final host = _host;
     final hint = SudoHintContext.tryParse(message);
     if (host != null &&
@@ -412,17 +439,27 @@ class _PhpFpmLensScreenState extends ConsumerState<PhpFpmLensScreen> {
     final sudo =
         host != null && !host.readOnly && looksLikeSudoRequired(message);
     final unitGrant = sudo && hint.kind == SudoHintKind.systemd;
+    // A lens read: per failing section (E5). The reload's config test leg:
+    // the `-t` line.
     final readGrant =
         sudo &&
         hint.kind == SudoHintKind.webServices &&
         hint.binary != webOpenRcReloadBinary &&
-        phpFpmReadGrantFor(
-              host: host,
-              service: widget.service,
-              facts: _facts,
-              lens: _lens,
-            ) !=
-            null;
+        (fromLens != null
+            ? phpFpmLensReadGrantOffer(
+                host: host,
+                service: widget.service,
+                facts: _facts,
+                lens: fromLens,
+              )
+            : (phpFpmReadGrantFor(
+                        host: host,
+                        service: widget.service,
+                        facts: _facts,
+                        lens: _lens,
+                      ) ??
+                      const <String>[])
+                  .any((l) => l.endsWith(' -t')));
     return KelolaError(
       message: message,
       sudoUser: host?.username,
@@ -472,7 +509,7 @@ class _PhpFpmLensScreenState extends ConsumerState<PhpFpmLensScreen> {
           _sectionError(c, e),
       if (sudoMessage != null && _error == null) ...[
         const SizedBox(height: 10),
-        _sudoAwareError(sudoMessage),
+        _sudoAwareError(sudoMessage, fromLens: l),
       ],
       if (facts.isNotEmpty) ...[
         const SizedBox(height: 8),

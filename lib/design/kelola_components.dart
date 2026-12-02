@@ -1315,116 +1315,120 @@ class _DestructiveConfirmSheetState extends State<DestructiveConfirmSheet> {
         border: Border.all(color: c.line),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(KelolaRadii.lg)),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            height: 4,
-            child: CustomPaint(
-              painter: _HazardStripePainter(bright: c.red, dark: c.redDim),
-              child: const SizedBox.expand(),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Text(widget.title, style: KelolaType.display(color: c.text, size: 17)),
-          const SizedBox(height: 7),
-          Text(widget.consequence, style: KelolaType.body(color: c.muted, size: 12)),
-          const SizedBox(height: 13),
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.4,
-            ),
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: c.red.withValues(alpha: 0.08),
-                border: Border.all(color: c.redDim),
-                borderRadius: BorderRadius.circular(KelolaRadii.sm),
+      // A long rule or consequence on a short screen (or with the keyboard
+      // up) scrolls instead of pushing Confirm out of reach.
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              height: 4,
+              child: CustomPaint(
+                painter: _HazardStripePainter(bright: c.red, dark: c.redDim),
+                child: const SizedBox.expand(),
               ),
-              child: SingleChildScrollView(
-                child: Text(
-                  widget.warning,
-                  style: KelolaType.mono(
-                    color: c.red.withValues(alpha: 0.85),
-                    size: 10,
+            ),
+            const SizedBox(height: 14),
+            Text(widget.title, style: KelolaType.display(color: c.text, size: 17)),
+            const SizedBox(height: 7),
+            Text(widget.consequence, style: KelolaType.body(color: c.muted, size: 12)),
+            const SizedBox(height: 13),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.4,
+              ),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: c.red.withValues(alpha: 0.08),
+                  border: Border.all(color: c.redDim),
+                  borderRadius: BorderRadius.circular(KelolaRadii.sm),
+                ),
+                child: SingleChildScrollView(
+                  child: Text(
+                    widget.warning,
+                    style: KelolaType.mono(
+                      color: c.red.withValues(alpha: 0.85),
+                      size: 10,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: 13),
-          Text.rich(
-            TextSpan(
+            const SizedBox(height: 13),
+            Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: 'Type ',
+                    style: KelolaType.body(color: c.text),
+                  ),
+                  TextSpan(
+                    text: widget.confirmToken,
+                    style: KelolaType.mono(color: c.amber, size: 15),
+                  ),
+                  TextSpan(
+                    text: ' to confirm',
+                    style: KelolaType.body(color: c.text),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 7),
+            TextField(
+              controller: _controller,
+              onChanged: (_) {
+                final now = _match;
+                if (now && !_wasMatch) {
+                  HapticFeedback.mediumImpact();
+                }
+                _wasMatch = now;
+                setState(() {});
+              },
+              style: KelolaType.mono(color: c.text, size: 12),
+              decoration: InputDecoration(
+                hintText: widget.confirmToken,
+                hintStyle: KelolaType.mono(color: c.dim, size: 12),
+                filled: true,
+                fillColor: c.surface,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(KelolaRadii.sm),
+                  borderSide: BorderSide(color: c.line),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(KelolaRadii.sm),
+                  borderSide: BorderSide(color: c.amber),
+                ),
+              ),
+            ),
+            const SizedBox(height: 13),
+            Row(
               children: [
-                TextSpan(
-                  text: 'Type ',
-                  style: KelolaType.body(color: c.text),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cancel'),
+                  ),
                 ),
-                TextSpan(
-                  text: widget.confirmToken,
-                  style: KelolaType.mono(color: c.amber, size: 15),
-                ),
-                TextSpan(
-                  text: ' to confirm',
-                  style: KelolaType.body(color: c.text),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _match
+                        ? () {
+                            Navigator.pop(context);
+                            widget.onConfirmed();
+                          }
+                        : null,
+                    style: FilledButton.styleFrom(backgroundColor: c.red),
+                    child: const Text('Confirm'),
+                  ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 7),
-          TextField(
-            controller: _controller,
-            onChanged: (_) {
-              final now = _match;
-              if (now && !_wasMatch) {
-                HapticFeedback.mediumImpact();
-              }
-              _wasMatch = now;
-              setState(() {});
-            },
-            style: KelolaType.mono(color: c.text, size: 12),
-            decoration: InputDecoration(
-              hintText: widget.confirmToken,
-              hintStyle: KelolaType.mono(color: c.dim, size: 12),
-              filled: true,
-              fillColor: c.surface,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(KelolaRadii.sm),
-                borderSide: BorderSide(color: c.line),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(KelolaRadii.sm),
-                borderSide: BorderSide(color: c.amber),
-              ),
-            ),
-          ),
-          const SizedBox(height: 13),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Cancel'),
-                ),
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: FilledButton(
-                  onPressed: _match
-                      ? () {
-                          Navigator.pop(context);
-                          widget.onConfirmed();
-                        }
-                      : null,
-                  style: FilledButton.styleFrom(backgroundColor: c.red),
-                  child: const Text('Confirm'),
-                ),
-              ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -36,6 +36,14 @@ const dbSudoRsCopy = 'Database rules need classic sudo; use the setup SQL.';
 const dbReadOnlyNoGrantCopy =
     'This host is read-only in Kelola, so no sudo rule is offered.';
 
+/// E4: whether Enable Kelola sudo could help a `denied` read: sudo refused
+/// (no line yet), or sudo was not tried (a cached `denied`). Not when sudo
+/// ran and the database refused root, nor on a host without sudo.
+bool dbSudoLineMayHelp(DbLens l, {required bool sudoTried}) =>
+    l.leg == DbAccess.denied &&
+    !l.sudoMissing &&
+    (l.sudoRefused || !sudoTried);
+
 /// Whether the `sudo -n` leg may run: a cached `denied` never tries sudo on
 /// its own; pull-to-refresh and "Try again with sudo" ([userAsked]) do.
 bool dbAllowSudo({required DbAccess? cached, required bool userAsked}) =>
@@ -186,12 +194,15 @@ String dbNeedsAccessBody({
   required ServiceId id,
   required bool sudoTried,
   required bool sudoRefused,
+  bool sudoMissing = false,
 }) {
   final label = descriptorFor(id).label;
   final lead =
       'Kelola could not sign in to $label as your login (client config, '
       'peer or socket auth).';
-  final why = sudoRefused
+  final why = sudoMissing
+      ? ' sudo is not installed on this host.'
+      : sudoRefused
       ? ' sudo asked for a password, and Kelola never prompts for one.'
       : sudoTried
       ? ' Through sudo, the database refused the root socket login.'
@@ -231,7 +242,8 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
   /// Whether the last read allowed the sudo leg.
   bool _sudoTried = false;
 
-  /// Read only when the sudo leg was refused on a writable host.
+  /// Read only on a writable host when a sudo line could help
+  /// ([dbSudoLineMayHelp]).
   SudoFlavor? _flavor;
 
   @override
@@ -293,7 +305,7 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
       });
       final leg = lens.leg;
       if (leg != null) await _rememberLeg(host, leg);
-      if (leg == DbAccess.denied && lens.sudoRefused && !host.readOnly) {
+      if (!host.readOnly && dbSudoLineMayHelp(lens, sudoTried: allowSudo)) {
         final flavor = await _readFlavor(host, facts);
         if (mounted) setState(() => _flavor = flavor);
       }
@@ -482,8 +494,9 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
     final id = widget.service.id;
     final login = host?.username ?? '';
     final refused = l.sudoRefused;
+    final mayHelp = dbSudoLineMayHelp(l, sudoTried: _sudoTried);
     final flavor = _flavor;
-    final lines = host == null || !refused || host.readOnly
+    final lines = host == null || !mayHelp || host.readOnly
         ? null
         : dbReadGrantFor(
             host: host,
@@ -493,7 +506,7 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
           );
     final canEnable = lines != null && lines.isNotEmpty;
     final classicMissing =
-        refused &&
+        mayHelp &&
         host != null &&
         !host.readOnly &&
         flavor != null &&
@@ -505,6 +518,7 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
           id: id,
           sudoTried: _sudoTried,
           sudoRefused: refused,
+          sudoMissing: l.sudoMissing,
         ),
         snippet: dbSetupSql(
           id,
@@ -518,7 +532,7 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
         const SizedBox(height: 6),
         Text(dbSudoRsCopy, style: KelolaType.body(color: c.muted, size: 12)),
       ],
-      if (refused && host != null && host.readOnly) ...[
+      if (mayHelp && host != null && host.readOnly) ...[
         const SizedBox(height: 6),
         Text(
           dbReadOnlyNoGrantCopy,

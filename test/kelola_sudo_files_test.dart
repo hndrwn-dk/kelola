@@ -184,7 +184,8 @@ void main() {
       _mysqlRule('/usr/bin/mariadb'): 'Read MariaDB status (metadata only)',
       _mysqlRule('/usr/bin/mysql'):
           'Read MySQL or MariaDB status (metadata only)',
-      _psqlRule: 'Read PostgreSQL status as postgres (metadata only)',
+      // E3: a bare command (a listing) does not say who it runs as.
+      _psqlRule: 'Read PostgreSQL status (metadata only)',
       // No arguments in a rule means any arguments.
       '/opt/backup/run.sh':
           'Run /opt/backup/run.sh with any arguments as root',
@@ -204,10 +205,13 @@ void main() {
     cases.forEach((cmd, words) {
       test('$words: ${cmd.length > 60 ? cmd.substring(0, 60) : cmd}', () {
         expect(describeKelolaSudoRule(cmd), words);
-        // A full file line reads the same as its command (psql runs as
-        // postgres, so its line says so).
-        final pre = cmd.startsWith('/usr/bin/psql ') ? _pg : _p;
-        expect(describeKelolaSudoRule('$pre$cmd'), words);
+        // A full file line reads the same as its command; psql's line runs
+        // as postgres and says so (E3: only when the line says it).
+        final pg = cmd.startsWith('/usr/bin/psql ');
+        expect(
+          describeKelolaSudoRule('${pg ? _pg : _p}$cmd'),
+          pg ? 'Read PostgreSQL status as postgres (metadata only)' : words,
+        );
         // Each is a Kelola rule, also as sudo -n -l lists it.
         if (cmd.startsWith('/usr/')) {
           expect(isKelolaSudoCommand(cmd), isTrue, reason: cmd);
@@ -283,7 +287,8 @@ void main() {
         'Read the last 200 lines of /var/log/php8.3-fpm.log',
         'Read MariaDB status (metadata only)',
         'Read MySQL or MariaDB status (metadata only)',
-        'Read PostgreSQL status as postgres (metadata only)',
+        // E3: the listing drops the runas, so it is not claimed.
+        'Read PostgreSQL status (metadata only)',
       ]);
     });
 

@@ -6,6 +6,9 @@ import 'package:kelola/design/kelola_theme.dart';
 import 'package:kelola/domain/facts/enums.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/hosts/host.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
+import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/kelola_sudo_files.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
 import 'package:kelola/domain/sudo/sudoers_install_script.dart';
@@ -217,6 +220,91 @@ void main() {
     expect(checks, greaterThan(checksBefore));
     expect(row('Reload nginx.service'), findsNothing);
     expect(row('Reboot the host'), findsOneWidget);
+  });
+
+  group('E1, E3: a long database rule', () {
+    final psql = sudoersEscapeArgs(
+      dbClientArgv(DbEngine.postgres, '/usr/bin/psql'),
+    );
+    final pgLine = 'hendra ALL=(postgres) NOPASSWD: $psql';
+    final rootLine = '$_p$psql';
+    KelolaSudoFiles files(String line) => KelolaSudoFiles(
+      files: [
+        KelolaSudoFile(
+          path: kelolaWebSudoersPath,
+          state: KelolaSudoFileState.present,
+          lines: [line, '$_p/usr/sbin/nginx -t'],
+        ),
+      ],
+      listed: const [],
+    );
+
+    test('token: the program name past 120 characters, else the command', () {
+      expect(psql.length, greaterThan(120));
+      expect(kelolaSudoRuleConfirmToken(pgLine), 'psql');
+      final my = sudoersEscapeArgs(
+        dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb'),
+      );
+      expect(kelolaSudoRuleConfirmToken('$_p$my'), 'mariadb');
+      expect(
+        kelolaSudoRuleConfirmToken('$_p/usr/sbin/nginx -t'),
+        '/usr/sbin/nginx -t',
+      );
+    });
+
+    testWidgets('the sheet shows the whole rule in mono and asks for psql', (
+      tester,
+    ) async {
+      await pump(tester, files: files(pgLine));
+      await tester.tap(
+        row('Read PostgreSQL status as postgres (metadata only)'),
+      );
+      await tester.pumpAndSettle();
+      final sheet = tester.widget<DestructiveConfirmSheet>(
+        find.byType(DestructiveConfirmSheet),
+      );
+      expect(sheet.confirmToken, 'psql');
+      expect(sheet.warning, pgLine);
+      final mono = KelolaType.mono(color: Colors.white).fontFamily;
+      expect(tester.widget<Text>(find.text(pgLine)).style?.fontFamily, mono);
+      expect(sheet.consequence, contains('type psql'));
+      // The line says postgres, so the copy may.
+      expect(sheet.consequence, contains('as postgres'));
+      await tester.enterText(find.byType(TextField), 'psql');
+      await tester.pump();
+      // The long rule scrolls the sheet; Confirm is below it.
+      await tester.ensureVisible(find.widgetWithText(FilledButton, 'Confirm'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+      await tester.pumpAndSettle();
+      expect(removed, [(path: kelolaWebSudoersPath, line: pgLine)]);
+    });
+
+    testWidgets('a psql line that runs as root never says "as postgres"', (
+      tester,
+    ) async {
+      await pump(tester, files: files(rootLine));
+      await tester.tap(row(describeKelolaSudoRule(rootLine)));
+      await tester.pumpAndSettle();
+      final sheet = tester.widget<DestructiveConfirmSheet>(
+        find.byType(DestructiveConfirmSheet),
+      );
+      expect(sheet.consequence, isNot(contains('as postgres')));
+      expect(sheet.confirmToken, 'psql');
+    });
+
+    testWidgets('a short rule keeps the exact command as token', (
+      tester,
+    ) async {
+      await pump(tester, files: files(pgLine));
+      await tester.tap(row('Test the nginx config'));
+      await tester.pumpAndSettle();
+      final sheet = tester.widget<DestructiveConfirmSheet>(
+        find.byType(DestructiveConfirmSheet),
+      );
+      expect(sheet.confirmToken, '/usr/sbin/nginx -t');
+      expect(sheet.warning, 'Type the exact command to confirm.');
+    });
   });
 
   testWidgets('removing a whole file: the file name is the token', (tester) async {

@@ -273,6 +273,66 @@ void main() {
         isNull,
       );
     });
+
+    group('E5: phpFpmLensReadGrantOffer, per failing section', () {
+      const host = Host(
+        id: 'h',
+        alias: 'web01',
+        address: '10.0.0.5',
+        port: 22,
+        username: 'hendra',
+        keyAlias: 'k',
+      );
+      PhpFpmLens lens(
+        Map<PhpFpmSection, String> errors, {
+        Map<String, String> tools = const {'tail': '/usr/bin/tail'},
+        String? logPath = '/var/log/php8.3-fpm.log',
+      }) => PhpFpmLens(
+        readAt: DateTime.now().toUtc(),
+        activeState: 'active',
+        errorLogPath: logPath,
+        sectionErrors: errors,
+        toolPaths: tools,
+      );
+      bool offer(PhpFpmLens l, {bool noFacts = false}) =>
+          phpFpmLensReadGrantOffer(
+            host: host,
+            service: _fpm,
+            facts: noFacts ? null : _facts(),
+            lens: l,
+          );
+
+      test('config test refused by sudo: the -t line covers it', () {
+        expect(
+          offer(lens(const {PhpFpmSection.configTest: webConfigTestNoSudo})),
+          isTrue,
+        );
+      });
+
+      test('log without access: only when a tail line can be written', () {
+        const noAccess = {PhpFpmSection.errorLog: phpFpmLogNoAccess};
+        expect(offer(lens(noAccess)), isTrue);
+        // No tail path read: the -t line alone does not fix the log.
+        expect(offer(lens(noAccess, tools: const {})), isFalse);
+        // A log path no sudoers rule can hold.
+        expect(offer(lens(noAccess, logPath: '/var/log/php fpm.log')), isFalse);
+      });
+
+      test('nothing failing, or a missing log: no offer', () {
+        expect(offer(lens(const {})), isFalse);
+        expect(
+          offer(lens(const {PhpFpmSection.errorLog: phpFpmLogNotFound})),
+          isFalse,
+        );
+        expect(
+          offer(
+            lens(const {PhpFpmSection.configTest: webConfigTestNoSudo}),
+            noFacts: true,
+          ),
+          isFalse,
+        );
+      });
+    });
   });
 
   group('screen', () {
@@ -485,6 +545,33 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Enable Kelola sudo'), findsNothing);
+      await dispose(tester);
+    });
+
+    testWidgets('E5: a log without access and no tail path offers no Enable', (
+      tester,
+    ) async {
+      pool.lensFor = (_) => PhpFpmLens(
+        readAt: DateTime.now().toUtc(),
+        activeState: 'active',
+        configOk: true,
+        errorLogPath: '/var/log/php8.3-fpm.log',
+        sectionErrors: const {PhpFpmSection.errorLog: phpFpmLogNoAccess},
+      );
+      await pumpLens(tester);
+      final err = tester.widget<KelolaError>(find.byType(KelolaError));
+      expect(err.onEnableSudo, isNull);
+      await dispose(tester);
+
+      // With the tail path the log line can be written: Enable is offered.
+      pool.lensFor = (_) => _lens(
+        sectionErrors: const {PhpFpmSection.errorLog: phpFpmLogNoAccess},
+      );
+      await pumpLens(tester);
+      expect(
+        tester.widget<KelolaError>(find.byType(KelolaError)).onEnableSudo,
+        isNotNull,
+      );
       await dispose(tester);
     });
 

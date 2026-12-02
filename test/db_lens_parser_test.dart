@@ -306,6 +306,17 @@ void main() {
       }
     });
 
+    test('E4: no sudo binary: denied, said apart from a refusal', () {
+      final lens = parse('@leg=nosudobin\n');
+      expect(lens.leg, DbAccess.denied);
+      expect(lens.sudoMissing, isTrue);
+      expect(lens.sudoRefused, isFalse);
+      expect(lens.sectionErrors.values.toSet(), {dbNeedsAccess});
+      for (final leg in ['denied', 'nosudo']) {
+        expect(parse('@leg=$leg\n').sudoMissing, isFalse);
+      }
+    });
+
     test('container: no leg, lens not available yet', () {
       final lens = parse('@leg=container\n');
       expect(lens.leg, isNull);

@@ -83,6 +83,9 @@ String _mysqlScript() {
   return parts.join('; ');
 }
 
+/// Shell condition: the host has no `sudo` command. Constant text.
+const dbSudoMissingCondition = '! command -v sudo >/dev/null 2>&1';
+
 /// M53 §8: one read-only exec behind the MariaDB / MySQL / PostgreSQL lens.
 /// No stored password, ever: the plain client first (`~/.my.cnf`,
 /// `~/.pgpass`, peer / unix_socket auth), then, only when [allowSudo], the
@@ -160,8 +163,10 @@ class DbLensProbe extends Probe<DbLens> {
         // sudo's own lines tell which, so the failed call runs once more for
         // its stderr alone.
         '  *) e=\$($sudo 2>&1 >/dev/null </dev/null); r=\$?',
-        '    if ${webSudoRefusedCondition('r', 'e')}; then echo @leg=nosudo; '
-            'else echo @leg=denied; fi ;;',
+        // A host without sudo is told apart (E4): no grant can help there.
+        '    if $dbSudoMissingCondition; then echo @leg=nosudobin; '
+            'elif ${webSudoRefusedCondition('r', 'e')}; then '
+            'echo @leg=nosudo; else echo @leg=denied; fi ;;',
         '  esac ;;',
       ] else
         '*) echo @leg=denied ;;',

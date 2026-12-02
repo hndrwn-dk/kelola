@@ -7,9 +7,10 @@ import 'service_catalog.dart';
 /// printed by the host, and it never throws.
 ///
 /// Output format:
-/// - `@leg=plain|sudo|nosudo|denied|container`, unprefixed, written by the
-///   script (first one wins); `nosudo` is `denied` with
-///   [DbLens.sudoRefused];
+/// - `@leg=plain|sudo|nosudo|nosudobin|denied|container`, unprefixed,
+///   written by the script (first one wins); `nosudo` is `denied` with
+///   [DbLens.sudoRefused], `nosudobin` is `denied` with
+///   [DbLens.sudoMissing];
 /// - `|text` host output, one line each: the client's rows, split into
 ///   sections by the marker rows `kelola:<section>` that the SQL itself
 ///   selects ([mysqlLensStatements], [postgresLensStatements]).
@@ -106,12 +107,13 @@ DbLens _parse(
         unitState: unitState,
         sectionErrors: _all(dbInContainer),
       );
-    case 'denied' || 'nosudo':
+    case 'denied' || 'nosudo' || 'nosudobin':
       return DbLens(
         id: id,
         readAt: now,
         leg: DbAccess.denied,
         sudoRefused: legRaw == 'nosudo',
+        sudoMissing: legRaw == 'nosudobin',
         unitState: unitState,
         sectionErrors: _all(dbNeedsAccess),
       );
