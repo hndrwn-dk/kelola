@@ -45,6 +45,30 @@ String? safeWebUnit(String? unit) {
   return isSudoersSafeUnitName(unit) ? unit : null;
 }
 
+/// M53: the `---ACTIVE---` lines for [unit] (detected, untrusted): only a
+/// [safeWebUnit], single-quoted; nothing for an unsafe unit or an init
+/// system without a status command. Host output gets the `|` prefix.
+List<String> webActiveStateLines(String? unit, HostFacts facts) {
+  final u = safeWebUnit(unit);
+  if (u == null) return const [];
+  switch (facts.init) {
+    case InitSystem.systemd:
+      return [
+        "systemctl is-active ${shellSingleQuote(u)} 2>/dev/null | sed 's/^/|/'",
+      ];
+    case InitSystem.openrc:
+      return ["rc-service ${shellSingleQuote(u)} status 2>&1 | sed 's/^/|/'"];
+    case InitSystem.sysvinit:
+    case InitSystem.unknown:
+      return const [];
+  }
+}
+
+/// Shell: owner, group and mode of the log in shell variable [v], as one
+/// `@stat=` line, only when its directory can be traversed; plain, never
+/// through sudo or `try`. See `WebLensProbe` (fix 2).
+String webLogStatLine(String v) => WebLensProbe._logStatLine(v);
+
 /// Shell, first line of every lens script: Debian's default PATH for a
 /// non-root login has no sbin directory, where nginx, apache2 and apachectl
 /// live. Appended, so the login's own PATH order still wins. Constant text.
@@ -173,23 +197,8 @@ class WebLensProbe extends Probe<WebLens> {
   /// binary; else the bare catalog name (a constant).
   String _bin(List<String> names) => safeWebBinary(binaries, names) ?? names.first;
 
-  String? get _safeUnit => safeWebUnit(unit);
-
-  List<String> _activeLines(HostFacts facts) {
-    final u = _safeUnit;
-    if (u == null) return const [];
-    switch (facts.init) {
-      case InitSystem.systemd:
-        return [
-          "systemctl is-active ${shellSingleQuote(u)} 2>/dev/null | sed 's/^/|/'",
-        ];
-      case InitSystem.openrc:
-        return ["rc-service ${shellSingleQuote(u)} status 2>&1 | sed 's/^/|/'"];
-      case InitSystem.sysvinit:
-      case InitSystem.unknown:
-        return const [];
-    }
-  }
+  List<String> _activeLines(HostFacts facts) =>
+      webActiveStateLines(unit, facts);
 
   @override
   String command(HostFacts facts) {

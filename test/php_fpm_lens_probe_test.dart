@@ -1,0 +1,250 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kelola/domain/facts/enums.dart';
+import 'package:kelola/domain/facts/host_facts.dart';
+import 'package:kelola/domain/probes/php_fpm_lens_probe.dart';
+import 'package:kelola/domain/probes/web_lens_probe.dart';
+import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/php_fpm.dart';
+import 'package:kelola/domain/services/php_fpm_lens.dart';
+import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/services/service_detection.dart';
+
+HostFacts _facts(PackageManager pkg, {InitSystem init = InitSystem.systemd}) =>
+    HostFacts(
+      osId: 'x',
+      osVersionId: '1',
+      init: init,
+      systemdVersion: init == InitSystem.systemd ? 255 : null,
+      pkg: pkg,
+      fw: FirewallBackend.none,
+      hasJournald: init == InitSystem.systemd,
+      journalReadable: init == InitSystem.systemd,
+      arch: 'x86_64',
+    );
+
+final _apt = _facts(PackageManager.apt);
+final _dnf = _facts(PackageManager.dnf);
+final _apk = _facts(PackageManager.apk, init: InitSystem.openrc);
+
+DetectedService _svc(String? unit, Map<String, String> bins) =>
+    DetectedService(
+      id: ServiceId.phpFpm,
+      state: ServiceState.running,
+      unit: unit,
+      binaries: bins,
+    );
+
+const _both = {
+  'php-fpm7.4': '/usr/sbin/php-fpm7.4',
+  'php-fpm8.3': '/usr/sbin/php-fpm8.3',
+};
+
+/// Every `sudo` invocation outside the refusal check (which names sudo in
+/// `command -v sudo` and its grep pattern).
+Iterable<String> _sudoCalls(String c) => RegExp(r'(?<![\w@=-])sudo\b[^\n]*')
+    .allMatches(c.replaceAll(webSudoRefusedCondition('r', 'o'), ''))
+    .map((m) => m.group(0)!);
+
+void main() {
+  group('phpFpmPaths', () {
+    test('Debian', () {
+      final p = phpFpmPaths('8.3', _apt);
+      expect(p.mainConf, '/etc/php/8.3/fpm/php-fpm.conf');
+      expect(p.poolGlobs, ['/etc/php/8.3/fpm/pool.d/*.conf']);
+      expect(p.defaultErrorLog, '/var/log/php8.3-fpm.log');
+    });
+
+    test('RHEL', () {
+      final p = phpFpmPaths(null, _dnf);
+      expect(p.mainConf, '/etc/php-fpm.conf');
+      expect(p.poolGlobs, ['/etc/php-fpm.d/*.conf']);
+      expect(p.defaultErrorLog, '/var/log/php-fpm/error.log');
+    });
+
+    test('Alpine', () {
+      final p = phpFpmPaths('83', _apk);
+      expect(p.mainConf, '/etc/php83/php-fpm.conf');
+      expect(p.poolGlobs, ['/etc/php83/php-fpm.d/*.conf']);
+      expect(p.defaultErrorLog, '/var/log/php83/error.log');
+    });
+
+    test('a bad or missing tag uses the RHEL row', () {
+      for (final tag in [null, '', '8.3; rm -rf /', '8.3.1', 'x', '../8']) {
+        for (final f in [_apt, _apk]) {
+          final p = phpFpmPaths(tag, f);
+          expect(p.mainConf, '/etc/php-fpm.conf', reason: '$tag');
+          expect(p.defaultErrorLog, '/var/log/php-fpm/error.log');
+        }
+      }
+    });
+  });
+
+  group('PhpFpmLensProbe', () {
+    final probe = PhpFpmLensProbe(service: _svc('php8.3-fpm.service', _both));
+
+    test('read, no sudo needed, 20 s, audit title', () {
+      expect(probe.risk, RiskLevel.read);
+      expect(probe.needsSudo, isFalse);
+      expect(probe.timeout, const Duration(seconds: 20));
+      expect(probe.auditTitle, 'Read PHP-FPM');
+    });
+
+    test('RF4: names the paired binary, never the other version', () {
+      final c = probe.command(_apt);
+      expect(c, contains("B='/usr/sbin/php-fpm8.3'"));
+      expect(c, isNot(contains('php-fpm7.4')));
+      expect(c, isNot(contains('7.4')));
+      expect(c, contains("'/etc/php/8.3/fpm/pool.d/'*.conf"));
+      expect(c, contains("'/etc/php/8.3/fpm/php-fpm.conf'"));
+      expect(c, contains("'/var/log/php8.3-fpm.log'"));
+      expect(c, contains("systemctl is-active 'php8.3-fpm.service'"));
+    });
+
+    test('sections in order', () {
+      final c = probe.command(_apt);
+      final idx = [
+        '---ACTIVE---',
+        '---CONFTEST---',
+        '---POOLS---',
+        '---PROCS---',
+        '---ERRLOG---',
+      ].map(c.indexOf).toList();
+      expect(idx.every((i) => i >= 0), isTrue);
+      expect(idx, [...idx]..sort());
+    });
+
+    test('config test: plain then sudo -n, exact argv', () {
+      final c = probe.command(_apt);
+      expect(c, contains(r'"$B" -t'));
+      expect(c, contains(r'sudo -n "$B" -t'));
+      expect(c, contains('@elevated=1'));
+      expect(c, contains('@rc='));
+    });
+
+    test('log read: try tail -n 200, path whitelisted', () {
+      final c = probe.command(_apt);
+      expect(c, contains(r'try "$T" -n 200 "$e"'));
+      expect(c, contains(r'echo "@path=$e"'));
+      expect(c, contains('@stat='));
+    });
+
+    test('ps columns and filter', () {
+      final c = probe.command(_apt);
+      expect(c, contains('ps -eo pid=,etimes=,rss=,args='));
+      expect(c, contains('php-fpm:'));
+    });
+
+    test('only sudo -n appears', () {
+      for (final f in [_apt, _dnf, _apk]) {
+        final c = probe.command(f);
+        final calls = _sudoCalls(c).toList();
+        expect(calls, isNotEmpty);
+        for (final s in calls) {
+          expect(s, startsWith('sudo -n '), reason: s);
+        }
+        expect(c, isNot(contains('sudo -S')));
+        expect(c, isNot(contains('sudo -u')));
+      }
+    });
+
+    test('RHEL and Alpine rows', () {
+      final rocky = PhpFpmLensProbe(
+        service: _svc('php-fpm.service', {'php-fpm': '/usr/sbin/php-fpm'}),
+      ).command(_dnf);
+      expect(rocky, contains("'/etc/php-fpm.d/'*.conf"));
+      expect(rocky, contains("'/var/log/php-fpm/error.log'"));
+      final alpine = PhpFpmLensProbe(
+        service: _svc('php-fpm83', {'php-fpm83': '/usr/sbin/php-fpm83'}),
+      ).command(_apk);
+      expect(alpine, contains("'/etc/php83/php-fpm.d/'*.conf"));
+      expect(alpine, contains("rc-service 'php-fpm83' status"));
+    });
+
+    test('unsafe or missing binary: exit, nothing run', () {
+      for (final bins in <Map<String, String>>[
+        {'php-fpm8.3': r'/usr/sbin/php-fpm8.3;$(reboot)'},
+        {'php-fpm8.3': 'usr/sbin/php-fpm8.3'},
+        {'php-fpm8.3': '/usr/sbin/../sbin/php-fpm8.3'},
+        {'php-fpm8.3': '/usr/sbin/other'},
+        {},
+      ]) {
+        final p = PhpFpmLensProbe(service: _svc('php8.3-fpm.service', bins));
+        final c = p.command(_apt);
+        expect(c, contains('@refused=unsafe'), reason: '$bins');
+        expect(c, contains('exit'));
+        expect(c, isNot(contains('sudo')));
+        expect(c, isNot(contains('reboot')));
+        expect(c, isNot(contains('---CONFTEST---')));
+        final l = p.parse('@refused=unsafe\n', '', 2);
+        expect(l.sectionErrors.keys.toSet(), PhpFpmSection.values.toSet());
+      }
+    });
+
+    test('unsafe unit: no state line, the rest still runs', () {
+      final c = PhpFpmLensProbe(
+        service: _svc(r'php8.3-fpm.service;id', _both),
+      ).command(_apt);
+      expect(c, isNot(contains('systemctl')));
+      expect(c, isNot(contains(';id')));
+    });
+
+    test('container: no lens', () {
+      final c = const PhpFpmLensProbe(
+        service: DetectedService(
+          id: ServiceId.phpFpm,
+          state: ServiceState.running,
+          container: 'php',
+          binaries: {'php-fpm': '/usr/local/sbin/php-fpm'},
+        ),
+      ).command(_apt);
+      expect(c, contains('@refused=container'));
+      expect(c, isNot(contains('docker')));
+    });
+
+    test('parse passes the other versions through', () {
+      final l = probe.parse('', '', 0);
+      expect(l.otherVersions, ['7.4']);
+    });
+  });
+
+  // Runs the script for real with a fake php-fpm and sudo. Windows has no
+  // POSIX sh on PATH in CI.
+  group('in a shell', skip: Platform.isWindows, () {
+    late Directory dir;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('kelola_php_lens');
+      void exe(String name, String body) {
+        final f = File('${dir.path}/$name')..writeAsStringSync(body);
+        Process.runSync('chmod', ['755', f.path]);
+      }
+
+      exe('sudo', r'''#!/bin/sh
+[ "$1" = -n ] || { echo "bare sudo" >&2; exit 1; }
+echo "sudo: a password is required" >&2; exit 1
+''');
+      exe('php-fpm8.3', r'''#!/bin/sh
+[ "$1" = -t ] || exit 9
+echo "NOTICE: configuration file x test is successful" >&2
+''');
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    test('framing parses; missing pool files are a section error', () async {
+      final p = PhpFpmLensProbe(
+        service: _svc('php8.3-fpm.service', {
+          'php-fpm8.3': '${dir.path}/php-fpm8.3',
+        }),
+      );
+      final r = await Process.run('sh', [
+        '-c',
+        'PATH="${dir.path}:\$PATH"; export PATH\n${p.command(_facts(PackageManager.apt, init: InitSystem.unknown))}',
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final l = p.parse(r.stdout as String, '', 0);
+      expect(l.configOk, isTrue);
+      expect(l.sectionErrors.keys, contains(PhpFpmSection.pools));
+    });
+  });
+}

@@ -457,6 +457,10 @@ bool _isInt(String s) =>
 String _clip(String s) =>
     s.length > _maxLineLength ? s.substring(0, _maxLineLength) : s;
 
+/// The unit state in an `---ACTIVE---` section's host lines (see
+/// [webActiveStateLines]); null when none is a known state word.
+String? webActiveState(List<String>? lines) => _activeState(lines);
+
 /// `active` (systemctl is-active) or ` * status: started` (OpenRC).
 String? _activeState(List<String>? lines) {
   if (lines == null) return null;

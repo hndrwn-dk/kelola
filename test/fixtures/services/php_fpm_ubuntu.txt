@@ -1,0 +1,32 @@
+---ACTIVE---
+|active
+---CONFTEST---
+@elevated=1
+|[02-Dec-2026 09:00:00] NOTICE: configuration file /etc/php/8.3/fpm/php-fpm.conf test is successful
+|
+@rc=0
+---POOLS---
+@file=/etc/php/8.3/fpm/pool.d/www.conf
+|[www]
+|user = www-data
+|group = www-data
+|listen = /run/php/php8.3-fpm.sock
+|pm = dynamic
+|pm.max_children = 5
+|pm.start_servers = 2
+|pm.min_spare_servers = 1
+|pm.max_spare_servers = 3
+---PROCS---
+@read=ok
+|    812   86400  22104 php-fpm: master process (/etc/php/8.3/fpm/php-fpm.conf)
+|    901   86000  14120 php-fpm: pool www
+|    902   86000  13980 php-fpm: pool www
+|    903    3600  12800 php-fpm: pool www
+---ERRLOG---
+@path=/var/log/php8.3-fpm.log
+@stat=root root 600
+@read=ok
+|[01-Dec-2026 10:00:00] NOTICE: fpm is running, pid 812
+|[01-Dec-2026 10:00:00] NOTICE: ready to handle connections
+|[01-Dec-2026 10:00:00] NOTICE: systemd monitor interval set to 10000ms
+|[02-Dec-2026 08:15:42] WARNING: [pool www] server reached pm.max_children setting (5), consider raising it

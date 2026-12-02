@@ -1,3 +1,6 @@
+import 'package:kelola/domain/facts/enums.dart';
+import 'package:kelola/domain/facts/host_facts.dart';
+
 import 'service_detection.dart';
 
 /// M53: pure helpers for PHP-FPM detection. The host is untrusted: names and
@@ -53,4 +56,36 @@ List<String> phpFpmOtherBinaries(DetectedService s) {
     for (final n in names)
       if (n != paired) s.binaries[n]!,
   ];
+}
+
+final _pathTag = RegExp(r'^\d+(\.\d+)?$');
+
+/// M53 Task 6: where PHP-FPM keeps its main config, pool files and default
+/// error log, by distro family. Constant tables; [versionTag] (from
+/// [phpFpmVersionTag]) is used only if it is digits with at most one dot,
+/// else the RHEL row is used. Debian: apt, Alpine: apk, everything else
+/// RHEL.
+({String mainConf, List<String> poolGlobs, String defaultErrorLog})
+phpFpmPaths(String? versionTag, HostFacts facts) {
+  final v = versionTag;
+  final tagOk = v != null && _pathTag.hasMatch(v);
+  if (tagOk && facts.pkg == PackageManager.apt) {
+    return (
+      mainConf: '/etc/php/$v/fpm/php-fpm.conf',
+      poolGlobs: ['/etc/php/$v/fpm/pool.d/*.conf'],
+      defaultErrorLog: '/var/log/php$v-fpm.log',
+    );
+  }
+  if (tagOk && facts.pkg == PackageManager.apk) {
+    return (
+      mainConf: '/etc/php$v/php-fpm.conf',
+      poolGlobs: ['/etc/php$v/php-fpm.d/*.conf'],
+      defaultErrorLog: '/var/log/php$v/error.log',
+    );
+  }
+  return (
+    mainConf: '/etc/php-fpm.conf',
+    poolGlobs: const ['/etc/php-fpm.d/*.conf'],
+    defaultErrorLog: '/var/log/php-fpm/error.log',
+  );
 }
