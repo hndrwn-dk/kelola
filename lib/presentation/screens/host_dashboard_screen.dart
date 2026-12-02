@@ -1009,6 +1009,8 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
     }
     await _reloadPendingUpdates();
     unawaited(_reloadClusterKind());
+    // The Apache lens writes the mod_php memo after a host read.
+    unawaited(_reloadApacheModPhp());
   }
 
   /// Cached read only, never SSH. Picks up what the Kubernetes home just
@@ -1048,16 +1050,28 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
   Future<void> _loadStackCache() async {
     final cached = await _readStackCache();
     final modPhp = await _readApacheModPhp();
-    if (cached == null || !mounted) {
+    if (!mounted) {
       return;
     }
-    _apacheModPhp = modPhp;
     final shown = _stack;
-    // Never let an older cached read replace a newer one on screen.
-    if (shown != null && !cached.readAt.isAfter(shown.readAt)) {
+    // Never let an older cached read replace a newer one on screen; the
+    // memo still applies to whatever is shown.
+    final take =
+        cached != null && (shown == null || cached.readAt.isAfter(shown.readAt));
+    setState(() {
+      _apacheModPhp = modPhp;
+      if (take) _stack = cached;
+    });
+  }
+
+  /// M53: the mod_php memo again (a lens may have written it since), never
+  /// SSH. Called after a fresh detection and on return from a lens.
+  Future<void> _reloadApacheModPhp() async {
+    final modPhp = await _readApacheModPhp();
+    if (!mounted || modPhp == _apacheModPhp) {
       return;
     }
-    setState(() => _stack = cached);
+    setState(() => _apacheModPhp = modPhp);
   }
 
   /// M52 §2a: runs [ServiceDetectProbe] when [force] or when the cached
@@ -1100,6 +1114,7 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
       } catch (_) {
         // Cache only.
       }
+      await _reloadApacheModPhp();
     } catch (e) {
       if (force && mounted) {
         setState(

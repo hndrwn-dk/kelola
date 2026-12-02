@@ -669,6 +669,63 @@ void main() {
       await dispose(tester);
     });
 
+    testWidgets('apache + mariadb without a memo has no LAMP label',
+        (tester) async {
+      await lenses().write(
+        host.id,
+        _detection(const [
+          DetectedService(id: ServiceId.apache, state: ServiceState.running),
+          DetectedService(id: ServiceId.mariadb, state: ServiceState.running),
+        ], at: DateTime.now().toUtc()),
+      );
+      await pumpDashboard(tester);
+      expect(find.text('STACK'), findsOneWidget);
+      expect(find.textContaining('LAMP'), findsNothing);
+      await dispose(tester);
+    });
+
+    testWidgets('a fresh detection picks up the mod_php memo', (tester) async {
+      // No cached detection: the label comes only after the read.
+      await lenses().updateMemo(
+        host.id,
+        (m) => m.copyWith(apacheModPhp: true),
+      );
+      pool.detection = _detection(const [
+        DetectedService(id: ServiceId.apache, state: ServiceState.running),
+        DetectedService(id: ServiceId.mariadb, state: ServiceState.running),
+      ], at: DateTime.now().toUtc());
+      await pumpDashboard(tester);
+      expect(pool.probes.whereType<ServiceDetectProbe>(), hasLength(1));
+      expect(find.text('STACK · LAMP'), findsOneWidget);
+      await dispose(tester);
+    });
+
+    testWidgets('back from the Apache lens, a new mod_php memo shows LAMP',
+        (tester) async {
+      await lenses().write(
+        host.id,
+        _detection(const [
+          DetectedService(id: ServiceId.apache, state: ServiceState.running),
+          DetectedService(id: ServiceId.mariadb, state: ServiceState.running),
+        ], at: DateTime.now().toUtc()),
+      );
+      await pumpDashboard(tester);
+      expect(find.textContaining('LAMP'), findsNothing);
+      await tester.tap(find.text('Apache httpd'));
+      await frames(tester);
+      expect(find.byType(WebLensScreen), findsOneWidget);
+      // What the lens writes after a host read.
+      await lenses().updateMemo(
+        host.id,
+        (m) => m.copyWith(apacheModPhp: true, modPhpReadAt: DateTime.now()),
+      );
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await frames(tester, 20);
+      expect(find.byType(WebLensScreen), findsNothing);
+      expect(find.text('STACK · LAMP'), findsOneWidget);
+      await dispose(tester);
+    });
+
     testWidgets('tap opens the web lens for that service', (tester) async {
       await lenses().write(
         host.id,
