@@ -58,6 +58,13 @@ const _mariadb = DetectedService(
   binaries: {'mariadb': '/usr/bin/mariadb'},
 );
 
+const _postgres = DetectedService(
+  id: ServiceId.postgres,
+  state: ServiceState.running,
+  unit: 'postgresql.service',
+  binaries: {'psql': '/usr/bin/psql'},
+);
+
 const _containerDb = DetectedService(
   id: ServiceId.postgres,
   state: ServiceState.running,
@@ -103,6 +110,36 @@ void main() {
     expect(
       enableLensLabel([_nginx, _mariadb, _fpm]),
       'nginx, MariaDB and PHP-FPM lenses',
+    );
+  });
+
+  test('lensGrantSheetFooter: run-as and config test from the lines', () {
+    const pg = 'hendra ALL=(postgres) NOPASSWD: /usr/bin/psql -X';
+    expect(
+      lensGrantSheetFooter(['$_p/usr/sbin/nginx -t', '$_p/usr/sbin/nginx -T']),
+      webGrantSheetFooter,
+    );
+    expect(
+      lensGrantSheetFooter(['$_p/usr/sbin/php-fpm8.3 -t']),
+      webGrantSheetFooter,
+    );
+    expect(
+      lensGrantSheetFooter([_mariadbLine]),
+      'These rules let this login run the listed commands as root.',
+    );
+    expect(
+      lensGrantSheetFooter([pg]),
+      'These rules let this login run the listed commands as postgres.',
+    );
+    expect(
+      lensGrantSheetFooter([_mariadbLine, pg]),
+      'These rules let this login run the listed commands as root (the '
+      'PostgreSQL line as postgres).',
+    );
+    // A tail line alone is no config test.
+    expect(
+      lensGrantSheetFooter(['$_p/usr/bin/tail -n 60 /var/log/nginx/error.log']),
+      'These rules let this login run the listed commands as root.',
     );
   });
 
@@ -343,6 +380,74 @@ void main() {
       expect(find.textContaining('/usr/bin/mariadb'), findsNothing);
       expect(find.text(enableDbClassicOnlyCopy), findsOneWidget);
       await dispose(tester);
+    });
+
+    group('the confirm sheet says who the lens rules run as', () {
+      const configSentence = 'The config test loads modules';
+
+      Future<String> footer(
+        WidgetTester tester,
+        List<DetectedService> services,
+      ) async {
+        // Real async: the store's write does not finish under fake time.
+        await tester.runAsync(
+          () => store.write(
+            host.id,
+            ServiceDetection(
+              services: services,
+              listeningPorts: const [],
+              readAt: DateTime.now().toUtc(),
+            ),
+          ),
+        );
+        pool.flavor = const ClassicSudo(1, 9, 15);
+        await pumpLauncher(tester);
+        await tester.tap(find.widgetWithText(FilledButton, 'Review and apply'));
+        await frames(tester, 8);
+        final t = tester
+            .widgetList<Text>(find.byType(Text))
+            .map((w) => w.data ?? '')
+            .where((d) => d.startsWith('These rules let this login'))
+            .toList();
+        expect(t, hasLength(1));
+        return t.single;
+      }
+
+      testWidgets('PostgreSQL only: as postgres, no config-test sentence', (
+        tester,
+      ) async {
+        final f = await footer(tester, const [_postgres]);
+        expect(
+          f,
+          'These rules let this login run the listed commands as postgres.',
+        );
+        await dispose(tester);
+      });
+
+      testWidgets('MariaDB only: as root, no config-test sentence', (
+        tester,
+      ) async {
+        final f = await footer(tester, const [_mariadb]);
+        expect(
+          f,
+          'These rules let this login run the listed commands as root.',
+        );
+        expect(f, isNot(contains(configSentence)));
+        await dispose(tester);
+      });
+
+      testWidgets('web and PostgreSQL: as root, PostgreSQL as postgres, and '
+          'the config-test sentence', (tester) async {
+        final f = await footer(tester, const [_nginx, _postgres]);
+        expect(
+          f,
+          startsWith(
+            'These rules let this login run the listed commands as root '
+            '(the PostgreSQL line as postgres). $configSentence',
+          ),
+        );
+        await dispose(tester);
+      });
     });
 
     testWidgets('a refused PHP-FPM unit gate says which unit and why', (

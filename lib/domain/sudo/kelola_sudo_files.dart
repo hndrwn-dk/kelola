@@ -63,12 +63,15 @@ String kelolaSudoRuleShortCommand(String line) {
 /// ([kelolaSudoRuleConfirmToken]).
 const kelolaSudoRuleTokenMax = 120;
 
-/// What the user types to remove [line] (E1): its command, or for a command
-/// over [kelolaSudoRuleTokenMax] characters (the M53 database lines) the
-/// program's name (`psql`, `mariadb`, `mysql`).
+/// What the user types to remove [line] (E1): its command, or for a Kelola
+/// database lens line ([_kelolaDbRule]) over [kelolaSudoRuleTokenMax]
+/// characters the program's name (`psql`, `mariadb`, `mysql`). Every other
+/// rule, however long, keeps its whole command.
 String kelolaSudoRuleConfirmToken(String line) {
   final cmd = kelolaSudoRuleCommand(line);
-  if (cmd.length <= kelolaSudoRuleTokenMax) return cmd;
+  if (cmd.length <= kelolaSudoRuleTokenMax || _kelolaDbRule(cmd) == null) {
+    return cmd;
+  }
   final bin = cmd.split(' ').first;
   return bin.substring(bin.lastIndexOf('/') + 1);
 }

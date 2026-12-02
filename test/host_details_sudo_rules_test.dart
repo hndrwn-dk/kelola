@@ -250,6 +250,17 @@ void main() {
         kelolaSudoRuleConfirmToken('$_p/usr/sbin/nginx -t'),
         '/usr/sbin/nginx -t',
       );
+      // A long rule that is not a Kelola database line keeps its whole
+      // command (here a certificate read past 120 characters).
+      final cert =
+          '/usr/bin/openssl x509 -noout -enddate -subject -ext '
+          'subjectAltName -in /etc/letsencrypt/live/'
+          'a-very-long-hostname.shop.example.com/fullchain.pem';
+      expect(cert.length, greaterThan(120));
+      expect(kelolaSudoRuleConfirmToken('$_p$cert'), cert);
+      // Nor does a long psql rule that is not the lens's argv.
+      final other = '/usr/bin/psql -c ${'SELECT 1 ' * 20}';
+      expect(kelolaSudoRuleConfirmToken('$_p$other'), other.trim());
     });
 
     testWidgets('the sheet shows the whole rule in mono and asks for psql', (

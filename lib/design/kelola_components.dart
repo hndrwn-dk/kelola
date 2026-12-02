@@ -1318,6 +1318,8 @@ class _DestructiveConfirmSheetState extends State<DestructiveConfirmSheet> {
       // A long rule or consequence on a short screen (or with the keyboard
       // up) scrolls instead of pushing Confirm out of reach.
       child: SingleChildScrollView(
+        // No clip layer: a sheet that fits paints exactly as before.
+        clipBehavior: Clip.none,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,

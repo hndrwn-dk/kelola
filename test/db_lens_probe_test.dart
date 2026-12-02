@@ -371,6 +371,7 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         required String client,
         String sudo = 'run',
         bool allowSudo = true,
+        String? path,
       }) async {
         final script = DbLensProbe(
           id: id,
@@ -380,7 +381,7 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         ).command(facts);
         final r = await Process.run(
           'sh',
-          ['-c', 'PATH="${dir.path}:\$PATH"; export PATH\n$script'],
+          ['-c', 'PATH="${path ?? '${dir.path}:\$PATH'}"; export PATH\n$script'],
           environment: {
             'D': dir.path,
             'CLIENT_MODE': client,
@@ -424,6 +425,36 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
       test('sudo refused: denied (nosudo)', () async {
         final l = await run(ServiceId.mysql, client: 'rootonly', sudo: 'refuse');
         expect(l.leg, DbAccess.denied);
+      });
+
+      test('E4: no sudo on the host: denied (nosudobin)', () async {
+        // Real sudo lives in /usr/bin; the script adds only the sbin dirs.
+        final sbinSudo = [
+          '/usr/local/sbin/sudo',
+          '/usr/sbin/sudo',
+          '/sbin/sudo',
+        ].any((p) => File(p).existsSync());
+        if (sbinSudo) {
+          markTestSkipped('sudo in an sbin directory on this machine');
+          return;
+        }
+        final bin = Directory('${dir.path}/nosudo')..createSync();
+        File('${dir.path}/mysql').copySync('${bin.path}/mysql');
+        Process.runSync('chmod', ['755', '${bin.path}/mysql']);
+        // Only the tools the script and the fake client use; no sudo.
+        for (final tool in ['sed', 'grep', 'cat']) {
+          final r = Process.runSync('sh', ['-c', 'command -v $tool']);
+          final p = (r.stdout as String).trim();
+          if (p.isNotEmpty) Link('${bin.path}/$tool').createSync(p);
+        }
+        final l = await run(
+          ServiceId.mysql,
+          client: 'rootonly',
+          path: bin.path,
+        );
+        expect(l.leg, DbAccess.denied);
+        expect(l.sudoMissing, isTrue);
+        expect(l.sudoRefused, isFalse);
       });
 
       test('server says no to both: denied', () async {

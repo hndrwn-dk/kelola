@@ -277,7 +277,9 @@ Future<bool> runEnableKelolaSudoFlow({
               if (lensServices.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text(
-                  webGrantSheetFooter,
+                  lensGrantSheetFooter([
+                    for (final s in lensServices) ...?previewed[s.id],
+                  ]),
                   style: KelolaType.body(color: ctx.kc.dim, size: 12),
                 ),
               ],
@@ -756,6 +758,32 @@ const webOneTapCertsLaterNote =
     'the config can be read, and pass the same checks. Lines already in '
     '$kelolaWebSudoersPath are kept; remove stale ones in '
     '$kelolaSudoRulesPlace.';
+
+/// The grant sheet's trade-off line for the lens [lines] about to be
+/// written: who they run as (root; PostgreSQL's line as postgres), and the
+/// config test's host-side check only when a config-test line (`-t`, `-T`,
+/// `-S`, `-M`) is among them. [webGrantSheetFooter] for the web lenses.
+String lensGrantSheetFooter(List<String> lines) {
+  final pg = lines.any((l) => l.contains(' ALL=(postgres) '));
+  final root = lines.any((l) => l.contains(' ALL=(root) '));
+  final runs = pg && !root
+      ? 'as postgres'
+      : pg
+      ? 'as root (the PostgreSQL line as postgres)'
+      : 'as root';
+  final configTest = lines.any(
+    (l) =>
+        l.contains(' ALL=(root) ') &&
+        const [' -t', ' -T', ' -S', ' -M'].any(l.endsWith),
+  );
+  return 'These rules let this login run the listed commands $runs.'
+      '${configTest ? ' $_configTestFooter' : ''}';
+}
+
+const _configTestFooter =
+    'The config test loads modules named in the server config, so Kelola '
+    'adds it only when that config and its module directories are '
+    'root-owned and not writable by others.';
 
 /// The web grant sheet's trade-off line (fix 1: enforced on the host).
 const webGrantSheetFooter =
