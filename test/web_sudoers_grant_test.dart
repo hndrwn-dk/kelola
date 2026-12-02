@@ -9,6 +9,7 @@ import 'package:kelola/domain/probes/config_tested_reload_probe.dart';
 import 'package:kelola/domain/probes/sudoers_install_probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
 import 'package:kelola/domain/sudo/sudo_flavor.dart';
 import 'package:kelola/domain/sudo/sudoers_install_script.dart';
@@ -3404,10 +3405,551 @@ cp "\$src" "\$dst"''');
       }
     });
 
+    // M53 Task 7: the PHP-FPM branch of the config gate, run through the unit
+    // gate shell (the same `kelola_cfg`, with the binary walked first) under
+    // dash and busybox sh, on a Debian-like tree under the test prefix.
+    group('PHP-FPM config gate (real trees)', () {
+      String? bbDir;
+      final hasDash =
+          !Platform.isWindows &&
+          Process.runSync('sh', ['-c', 'command -v dash']).exitCode == 0;
+
+      setUpAll(() {
+        if (Platform.isWindows) return;
+        final which = Process.runSync('sh', ['-c', 'command -v busybox']);
+        final bb = (which.stdout as String).trim();
+        if (which.exitCode != 0 || bb.isEmpty) return;
+        final d = Directory.systemTemp.createTempSync('kelola_bb');
+        final r = Process.runSync(bb, ['--install', '-s', d.path]);
+        if (r.exitCode == 0 && File('${d.path}/find').existsSync()) {
+          bbDir = d.path;
+        } else {
+          d.deleteSync(recursive: true);
+        }
+      });
+
+      tearDownAll(() {
+        final d = bbDir;
+        if (d != null) Directory(d).deleteSync(recursive: true);
+      });
+
+      bool go(String shell) {
+        if (!ready()) return false;
+        if (shell == 'busybox' && bbDir == null) {
+          markTestSkipped('busybox is not installed here');
+          return false;
+        }
+        if (shell == 'dash' && !hasDash) {
+          markTestSkipped('dash is not installed here');
+          return false;
+        }
+        return true;
+      }
+
+      String b64(String s) => base64Encode(utf8.encode(s));
+
+      File file(String path, {String mode = '644', String body = ''}) {
+        final f = File(path)..writeAsStringSync(body);
+        Process.runSync('chmod', [mode, f.path]);
+        return f;
+      }
+
+      /// Untrusted: owned by `nobody` as root, else group-writable (the
+      /// runner counts as an owner). Returns the reason the gate gives.
+      WebConfigRefusalReason untrust(String path) {
+        if (isRoot) {
+          Process.runSync('chown', ['nobody', path]);
+          return WebConfigRefusalReason.owner;
+        }
+        Process.runSync('chmod', ['g+w', path]);
+        return WebConfigRefusalReason.mode;
+      }
+
+      /// A stub php-fpm whose `-i` prints phpinfo lines naming [ini],
+      /// [scan] and [ext] (`(none)` when null); anything else fails.
+      String stub({String? ini, String? scan, String? ext}) => file(
+        '${sub('sbin').path}/php-fpm8.3',
+        mode: '755',
+        body: '#!/bin/sh\n'
+            '[ "\$1" = -i ] || exit 1\n'
+            'echo "phpinfo()"\n'
+            'echo "PHP Version => 8.3.6"\n'
+            'echo\n'
+            'echo "Configuration File (php.ini) Path => /etc/php/8.3/fpm"\n'
+            'echo "Loaded Configuration File => ${ini ?? '(none)'}"\n'
+            'echo "Scan this dir for additional .ini files => '
+            '${scan ?? '(none)'}"\n'
+            'echo "Additional .ini files parsed => (none)"\n'
+            'echo\n'
+            'echo "extension_dir => ${ext ?? '(none)'} => '
+            '${ext ?? '(none)'}"\n',
+      ).path;
+
+      /// A Debian-like PHP-FPM 8.3 tree: FPM main config including
+      /// `pool.d/*.conf`, php.ini, a scan dir whose ini links to
+      /// mods-available, and the extension dir.
+      ({String stub, Directory fpm, Directory scan, File ini}) tree({
+        String? fpmConf,
+        String iniBody = '[PHP]\nengine = On\n',
+        String opcacheIni = '; priority=10\nzend_extension=opcache.so\n',
+      }) {
+        final fpm = sub('etc/php/8.3/fpm');
+        final pool = sub('etc/php/8.3/fpm/pool.d');
+        file(
+          '${pool.path}/www.conf',
+          body: '[www]\nuser = www-data\nlisten = /run/php/php8.3-fpm.sock\n',
+        );
+        file(
+          '${fpm.path}/php-fpm.conf',
+          body: fpmConf ??
+              '[global]\npid = /run/php/php8.3-fpm.pid\n'
+                  'include=${pool.path}/*.conf\n',
+        );
+        final ini = file('${fpm.path}/php.ini', body: iniBody);
+        final scan = sub('etc/php/8.3/fpm/conf.d');
+        final mods = sub('etc/php/8.3/mods-available');
+        file('${mods.path}/opcache.ini', body: opcacheIni);
+        final link = Link('${scan.path}/10-opcache.ini');
+        if (link.existsSync()) link.deleteSync();
+        link.createSync('../../mods-available/opcache.ini');
+        final ext = sub('usr/lib/php/20230831');
+        file('${ext.path}/opcache.so');
+        return (
+          stub: stub(ini: ini.path, scan: scan.path, ext: ext.path),
+          fpm: fpm,
+          scan: scan,
+          ini: ini,
+        );
+      }
+
+      const marker = 'KELOLA_TEST_UNIT';
+
+      /// Runs the unit gate for `php8.3-fpm.service` with [serverStub] in
+      /// place of `/usr/sbin/php-fpm8.3`; returns (passed, refusal).
+      Future<(bool, WebGrantConfigRefusal?)> gate(
+        String serverStub,
+        String shell,
+      ) async {
+        var sh = webUnitConfigGateShell(
+          [
+            const WebUnitGate(
+              unit: 'php8.3-fpm.service',
+              id: ServiceId.phpFpm,
+              binary: '/usr/sbin/php-fpm8.3',
+            ),
+          ],
+          marker,
+          owners,
+          root.path,
+        );
+        expect(sh, contains("'${b64('/usr/sbin/php-fpm8.3')}'"));
+        sh = sh.replaceAll(
+          "'${b64('/usr/sbin/php-fpm8.3')}'",
+          "'${b64(serverStub)}'",
+        );
+        final script = 'set -eu\n$sh'
+            r'printf "KELOLA_RESULT=%s\n" "$KELOLA_U0"';
+        final argv = shell == 'busybox'
+            ? ['env', 'PATH=$bbDir', 'busybox', 'sh', '-c', script]
+            : ['env', 'PATH=/usr/bin:/bin', 'dash', '-c', script];
+        final r = await Process.run(argv.first, argv.sublist(1));
+        final out = r.stdout as String;
+        expect(r.exitCode, 0, reason: '$out${r.stderr}');
+        expect(out, contains('KELOLA_RESULT='), reason: '$out${r.stderr}');
+        final passed = out.contains('KELOLA_RESULT=1');
+        final m = RegExp(
+          '^$marker ${b64('php8.3-fpm.service')} (\\S+) (\\S+)\$',
+          multiLine: true,
+        ).firstMatch(out);
+        expect(passed, m == null, reason: out);
+        return (
+          passed,
+          m == null
+              ? null
+              : webGrantConfigRefusal(
+                  '$webGrantConfigMarker ${m.group(1)} ${m.group(2)}',
+                ),
+        );
+      }
+
+      void refused(
+        (bool, WebGrantConfigRefusal?) res, {
+        required String path,
+        required WebConfigRefusalReason reason,
+      }) {
+        expect(res.$1, isFalse);
+        expect(res.$2, isNotNull);
+        expect(res.$2!.path, path);
+        expect(res.$2!.reason, reason);
+      }
+
+      for (final shell in const ['dash', 'busybox']) {
+        test('$shell: a root-owned PHP-FPM tree passes', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final (passed, refusal) = await gate(t.stub, shell);
+          expect(refusal, isNull);
+          expect(passed, isTrue);
+        });
+
+        test('$shell: a group-writable pool.d/www.conf is refused (mode)', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final www = '${t.fpm.path}/pool.d/www.conf';
+          Process.runSync('chmod', ['g+w', www]);
+          refused(
+            await gate(t.stub, shell),
+            path: www,
+            reason: WebConfigRefusalReason.mode,
+          );
+        });
+
+        test('$shell: an absolute extension= outside the roots is walked', () async {
+          if (!go(shell)) return;
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          final why = untrust(evil);
+          final t = tree(opcacheIni: 'zend_extension=opcache.so\nextension=$evil\n');
+          refused(await gate(t.stub, shell), path: evil, reason: why);
+        });
+
+        test('$shell: php_admin_value[extension] in a pool is walked', () async {
+          if (!go(shell)) return;
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          final why = untrust(evil);
+          final t = tree();
+          File('${t.fpm.path}/pool.d/www.conf').writeAsStringSync(
+            '[www]\nphp_admin_value[extension] = $evil\n',
+          );
+          refused(await gate(t.stub, shell), path: evil, reason: why);
+        });
+
+        test('$shell: a relative include= is unsupported', () async {
+          if (!go(shell)) return;
+          final t = tree(fpmConf: '[global]\ninclude=relative/*.conf\n');
+          refused(
+            await gate(t.stub, shell),
+            path: '${t.fpm.path}/php-fpm.conf',
+            reason: WebConfigRefusalReason.unsupported,
+          );
+        });
+
+        test('$shell: an include= to a writable directory outside the roots is refused', () async {
+          if (!go(shell)) return;
+          final pools = sub('home/u/pools');
+          file('${pools.path}/a.conf', body: '[a]\n');
+          final why = untrust(pools.path);
+          final t = tree(
+            fpmConf: '[global]\ninclude=${pools.path}/*.conf\n',
+          );
+          refused(await gate(t.stub, shell), path: pools.path, reason: why);
+        });
+
+        test('$shell: opcache.preload runs code at startup: unsupported', () async {
+          if (!go(shell)) return;
+          final t = tree(
+            opcacheIni: 'zend_extension=opcache.so\n'
+                'opcache.preload=/var/www/preload.php\n',
+          );
+          refused(
+            await gate(t.stub, shell),
+            path: '${root.path}/etc/php/8.3/mods-available/opcache.ini',
+            reason: WebConfigRefusalReason.unsupported,
+          );
+        });
+
+        test('$shell: an extension= with a variable or a relative path is refused', () async {
+          if (!go(shell)) return;
+          for (final v in [r'${HOME}/x.so', 'sub/x.so', '"../x.so"']) {
+            final t = tree(iniBody: '[PHP]\nextension=$v\n');
+            final (passed, r) = await gate(t.stub, shell);
+            expect(passed, isFalse, reason: v);
+            expect(r!.path, t.ini.path, reason: v);
+            expect(r.reason, WebConfigRefusalReason.unreadable, reason: v);
+          }
+        });
+
+        test('$shell: no PHP config root at all is missing', () async {
+          if (!go(shell)) return;
+          final s = stub();
+          refused(
+            await gate(s, shell),
+            path: '${root.path}/etc/php',
+            reason: WebConfigRefusalReason.missing,
+          );
+        });
+
+        test('$shell: -i naming a php.ini that is not root-controlled is refused', () async {
+          if (!go(shell)) return;
+          if (!Directory('/tmp').existsSync()) {
+            markTestSkipped('no /tmp here');
+            return;
+          }
+          final x = File('/tmp/kelola_php_${pid}_x.ini')
+            ..writeAsStringSync('[PHP]\n');
+          addTearDown(() {
+            if (x.existsSync()) x.deleteSync();
+          });
+          final t = tree();
+          final s = stub(ini: x.path, scan: t.scan.path);
+          final (passed, r) = await gate(s, shell);
+          expect(passed, isFalse);
+          // /tmp is world-writable: its chain fails before the file.
+          expect(x.path.startsWith(r!.path), isTrue, reason: r.path);
+          expect(
+            r.reason,
+            anyOf(WebConfigRefusalReason.mode, WebConfigRefusalReason.owner),
+          );
+        });
+
+        test('$shell: a -i value that is not a plain path is refused', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final s = stub(ini: '${t.ini.path} x', scan: t.scan.path);
+          final (passed, r) = await gate(s, shell);
+          expect(passed, isFalse);
+          expect(r!.reason, WebConfigRefusalReason.unreadable);
+        });
+      }
+    });
+
     test('binaries are carried encoded, never raw', () {
       final sh = webBinaryTrustShell(['/usr/sbin/nginx']);
       expect(sh, contains(base64Encode(utf8.encode('/usr/sbin/nginx'))));
       expect(sh, isNot(contains('/usr/sbin/nginx')));
+    });
+  });
+
+  // M53 Task 7: PHP-FPM's `-t` and its unit lines run php-fpm as root, which
+  // loads its FPM config, php.ini, the scanned .ini files and every
+  // extension they name, so they get the same root-owned config gate.
+  group('PHP-FPM config gate', () {
+    const fpm = DetectedService(
+      id: ServiceId.phpFpm,
+      state: ServiceState.running,
+      unit: 'php8.3-fpm.service',
+      binaries: {
+        'php-fpm8.3': '/usr/sbin/php-fpm8.3',
+        'php-fpm7.4': '/usr/sbin/php-fpm7.4',
+      },
+    );
+
+    test('PHP-FPM units map to phpFpm; look-alikes do not', () {
+      for (final u in [
+        'php-fpm',
+        'php-fpm.service',
+        'php8.3-fpm',
+        'php8.3-fpm.service',
+        'php7.4-fpm.service',
+        'php83-fpm.service',
+        'php-fpm83',
+        'php-fpm83.service',
+        'php-fpm8',
+      ]) {
+        expect(webServerForUnit(u), ServiceId.phpFpm, reason: u);
+      }
+      for (final u in [
+        'php-fpm-exporter',
+        'php-fpm-exporter.service',
+        'php8.3-fpm-extra',
+        'php8.3-fpm-extra.service',
+        'php-fpm_exporter.service',
+        'php-fpm8.3',
+        'php8.3.1-fpm.service',
+        'php-fpm.socket',
+        'phpfpm.service',
+        'php8.3-fpm.service.service',
+        'xphp-fpm.service',
+      ]) {
+        expect(webServerForUnit(u), isNull, reason: u);
+      }
+      expect(webServerForUnit('nginx.service'), ServiceId.nginx);
+      expect(webServerForUnit('httpd'), ServiceId.apache);
+    });
+
+    test('the config-test binary: web as before, PHP-FPM the paired one', () {
+      expect(webConfigTestBinaryNames(ServiceId.phpFpm), isEmpty);
+      expect(configTestBinaryFor(fpm), '/usr/sbin/php-fpm8.3');
+      expect(
+        configTestBinaryFor(
+          const DetectedService(
+            id: ServiceId.nginx,
+            state: ServiceState.running,
+            binaries: _nginxBins,
+          ),
+        ),
+        '/usr/sbin/nginx',
+      );
+      expect(
+        configTestBinaryFor(
+          const DetectedService(
+            id: ServiceId.apache,
+            state: ServiceState.running,
+            binaries: {
+              'apache2': '/usr/sbin/apache2',
+              'apachectl': '/usr/sbin/apachectl',
+            },
+          ),
+        ),
+        '/usr/sbin/apachectl',
+      );
+      // A unit naming a version with no binary of it: never another one.
+      expect(
+        configTestBinaryFor(
+          const DetectedService(
+            id: ServiceId.phpFpm,
+            state: ServiceState.running,
+            unit: 'php8.2-fpm.service',
+            binaries: {'php-fpm7.4': '/usr/sbin/php-fpm7.4'},
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        configTestBinaryFor(
+          const DetectedService(
+            id: ServiceId.mariadb,
+            state: ServiceState.running,
+            binaries: {'mariadbd': '/usr/sbin/mariadbd'},
+          ),
+        ),
+        isNull,
+      );
+    });
+
+    test('8.3 running, 7.4 installed: one gate, the paired binary (RF4)', () {
+      final gates = webUnitGatesFor(services: const [fpm]);
+      expect(gates, hasLength(1));
+      expect(gates.single.unit, 'php8.3-fpm.service');
+      expect(gates.single.id, ServiceId.phpFpm);
+      expect(gates.single.binary, '/usr/sbin/php-fpm8.3');
+    });
+
+    test('a PHP-FPM hint unit uses the detected service, else no binary', () {
+      expect(
+        webUnitGatesFor(
+          services: const [fpm],
+          hintUnit: 'php8.3-fpm.service',
+        ).single.binary,
+        '/usr/sbin/php-fpm8.3',
+      );
+      final bare = webUnitGatesFor(
+        services: const [],
+        hintUnit: 'php-fpm.service',
+      );
+      expect(bare.single.id, ServiceId.phpFpm);
+      expect(bare.single.binary, isNull);
+      // A container PHP-FPM is never gated.
+      expect(
+        webUnitGatesFor(
+          services: const [
+            DetectedService(
+              id: ServiceId.phpFpm,
+              state: ServiceState.running,
+              unit: 'php8.3-fpm.service',
+              container: 'app',
+            ),
+          ],
+        ),
+        isEmpty,
+      );
+    });
+
+    test('no grantable php-fpm binary: the gate fails closed, runs nothing', () {
+      for (final bin in [
+        null,
+        '/usr/local/sbin/php-fpm8.3',
+        '/usr/sbin/nginx',
+        '/usr/sbin/php-fpm-evil',
+        '/home/u/php-fpm8.3',
+        '/usr/sbin/php8.3',
+      ]) {
+        final sh = webUnitConfigGateShell([
+          WebUnitGate(
+            unit: 'php8.3-fpm.service',
+            id: ServiceId.phpFpm,
+            binary: bin,
+          ),
+        ], 'KELOLA_T');
+        expect(sh, contains('KELOLA_U0=0'), reason: '$bin');
+        expect(sh, isNot(contains('kelola_cfg')), reason: '$bin');
+        expect(sh, isNot(contains(' -i')), reason: '$bin');
+      }
+      final ok = webUnitConfigGateShell([
+        const WebUnitGate(
+          unit: 'php8.3-fpm.service',
+          id: ServiceId.phpFpm,
+          binary: '/usr/sbin/php-fpm8.3',
+        ),
+      ], 'KELOLA_T');
+      expect(ok, contains('kelola_cfg'));
+      expect(ok, contains(r'"$kelola_bin" -i'));
+      expect(ok, contains('kelola_mode=p'));
+      expect(ok, isNot(contains('sudo')));
+      // Carried encoded, never raw.
+      expect(ok, isNot(contains('/usr/sbin/php-fpm8.3')));
+    });
+
+    test('the trust probe builds for PHP-FPM; a non-grantable binary exits 2', () {
+      const probe = WebConfigTrustProbe(
+        id: ServiceId.phpFpm,
+        binary: '/usr/sbin/php-fpm8.3',
+      );
+      final c = probe.command(_ubuntu());
+      expect(c, contains('kelola_cfg'));
+      expect(c, contains(r'"$kelola_bin" -i'));
+      expect(c, contains('kelola_mode=p'));
+      expect(c, isNot(contains('sudo')));
+      expect(probe.risk.name, 'read');
+      expect(probe.needsSudo, isFalse);
+      for (final bin in [
+        '/usr/local/sbin/php-fpm8.3',
+        '/usr/sbin/nginx',
+        '/usr/sbin/php-fpm-evil',
+        '',
+      ]) {
+        expect(
+          WebConfigTrustProbe(id: ServiceId.phpFpm, binary: bin)
+              .command(_ubuntu()),
+          'exit 2',
+          reason: bin,
+        );
+      }
+      // Ids without a branch of their own fail closed too.
+      expect(
+        const WebConfigTrustProbe(
+          id: ServiceId.mariadb,
+          binary: '/usr/sbin/mariadbd',
+        ).command(_ubuntu()),
+        'exit 2',
+      );
+    });
+
+    test('the fixed PHP roots carry the test prefix like the others', () {
+      final sh = webUnitConfigGateShell(
+        [
+          const WebUnitGate(
+            unit: 'php8.3-fpm.service',
+            id: ServiceId.phpFpm,
+            binary: '/usr/sbin/php-fpm8.3',
+          ),
+        ],
+        'KELOLA_T',
+        const ['root'],
+        '/opt/fixture',
+      );
+      for (final r in [
+        r'"$kelola_pre/etc/php"',
+        r'"$kelola_pre/etc/php-fpm.d"',
+        r'"$kelola_pre/etc/php.d"',
+        r'"$kelola_pre"/etc/php[0-9]*',
+        r'"$kelola_pre/usr/lib/php"',
+        r'"$kelola_pre/usr/lib64/php"',
+        r'"$kelola_pre"/usr/lib/php[0-9]*',
+        r'"$kelola_pre/etc/php-fpm.conf"',
+        r'"$kelola_pre/etc/php.ini"',
+      ]) {
+        expect(sh, contains(r), reason: r);
+      }
     });
   });
 

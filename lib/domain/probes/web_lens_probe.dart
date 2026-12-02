@@ -4,7 +4,9 @@ import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
 import 'package:kelola/domain/services/apache_vhosts_parser.dart';
 import 'package:kelola/domain/services/container_services.dart';
+import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/services/web_lens.dart';
 import 'package:kelola/domain/services/web_lens_parser.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
@@ -17,9 +19,20 @@ const _apacheCtls = ['apachectl', 'apache2ctl', 'httpd'];
 final _safeBin = RegExp(r'^/[A-Za-z0-9._/+-]+$');
 
 /// Binary names whose `-t` tests the config of [id] (nginx / Apache ctl), in
-/// preference order.
-List<String> webConfigTestBinaryNames(ServiceId id) =>
-    id == ServiceId.apache ? _apacheCtls : const ['nginx'];
+/// preference order. Empty for PHP-FPM, whose binary is the one paired with
+/// its unit ([configTestBinaryFor]), and for every other id.
+List<String> webConfigTestBinaryNames(ServiceId id) => switch (id) {
+  ServiceId.apache => _apacheCtls,
+  ServiceId.nginx => const ['nginx'],
+  _ => const [],
+};
+
+/// The binary whose `-t` tests [s]'s config: for nginx and Apache the first
+/// safe one of [webConfigTestBinaryNames] ([safeWebBinary]); for PHP-FPM the
+/// one paired with its unit ([phpFpmBinaryFor]). Null when unknown.
+String? configTestBinaryFor(DetectedService s) => s.id == ServiceId.phpFpm
+    ? phpFpmBinaryFor(s)
+    : safeWebBinary(s.binaries, webConfigTestBinaryNames(s.id));
 
 /// Whether host-reported [path] is a safe absolute path that really names
 /// binary [name] (last segment), so it may be single-quoted into a command.

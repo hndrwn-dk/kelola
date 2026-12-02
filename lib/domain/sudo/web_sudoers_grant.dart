@@ -8,6 +8,7 @@ import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
@@ -401,7 +402,8 @@ String buildWebGrantScript(
 ///   `/etc/httpd` ([_httpdShell], plus [webApacheSysconfig]), each that
 ///   exists (at least one must), plus [webApacheEnvvars] and
 ///   [webApacheSuseSysconfig] (each walked strictly as a file when it
-///   exists);
+///   exists); PHP-FPM: its own branch ([_phpFpmConfigShell]); any other id
+///   fails (`unsupported`);
 /// - module directories ([webNginxModuleDirs], `--modules-path` from
 ///   `<bin> -V`, every `/usr/share/nginx/modules*`, [webApacheModuleDirs])
 ///   that exist; one missing behind a clean chain is skipped, since only
@@ -635,7 +637,9 @@ String _configTrustShell(
         '|| return 1',
       )
       ..writeln('  fi');
-  } else {
+  } else if (id == ServiceId.phpFpm) {
+    _phpFpmConfigShell(b, decoded(bin));
+  } else if (id == ServiceId.nginx) {
     b
       ..writeln('  kelola_bin=${decoded(bin)}')
       // Host output from a binary that passed its check: used only as a
@@ -692,6 +696,9 @@ String _configTrustShell(
         r'  kelola_bfs "$kelola_conf" "$kelola_croot" "$kelola_pfx" || '
         'return 1',
       );
+  } else {
+    // No branch of its own: nothing is known about its config.
+    b.writeln('  kelola_no ${decoded(bin)} unsupported; return 1');
   }
   if (bad == null && files.length <= webConfigTrustMaxEntries) {
     for (final f in files) {
@@ -710,10 +717,165 @@ String _configTrustShell(
   return b.toString();
 }
 
+/// M53: PHP-FPM's config roots, each that exists walked as a whole tree
+/// (Debian `/etc/php`, RHEL `/etc/php-fpm.d` and `/etc/php.d`), plus every
+/// `/etc/php[0-9]*` (Alpine). At least one of these or of
+/// [webPhpConfigFiles] must exist.
+const webPhpConfigRoots = ['/etc/php', '/etc/php-fpm.d', '/etc/php.d'];
+
+/// Every match of `/etc/php[0-9]*` and `/usr/lib/php[0-9]*`.
+const webPhpVersionedGlob = '[0-9]*';
+
+/// RHEL's FPM main config and php.ini, each walked as a file.
+const webPhpConfigFiles = ['/etc/php-fpm.conf', '/etc/php.ini'];
+
+/// Extension directories, each that exists walked as a tree, plus every
+/// `/usr/lib/php[0-9]*` (Alpine).
+const webPhpModuleDirs = ['/usr/lib/php', '/usr/lib64/php'];
+
+/// The FPM main config the include walk starts from: each that exists, at
+/// least one (RHEL, Debian `/etc/php/<v>/fpm/`, Alpine `/etc/php<v>/`).
+const webPhpFpmMainConfigGlobs = [
+  '/etc/php-fpm.conf',
+  '/etc/php/*/fpm/php-fpm.conf',
+  '/etc/php[0-9]*/php-fpm.conf',
+];
+
+/// `php-fpm -i` keys whose values (plain absolute paths only, else the check
+/// fails; `(none)` is none) are walked: a directory as a tree, else as a
+/// file. Each must be in the output, so output that is not phpinfo text
+/// fails.
+const _phpInfoKeys = [
+  'Loaded Configuration File',
+  'Scan this dir for additional .ini files',
+  'extension_dir',
+];
+
+/// The PHP-FPM branch of [_configTrustShell]: `php-fpm -t` as root loads the
+/// FPM main config and its `include=` files, php.ini, every `.ini` in the
+/// scan dir, and the extensions they name. [bin] (decoded shell text) has
+/// passed `kelola_walk` (the unit gates walk it first; the grant script
+/// trusts it before this runs).
+///
+/// 1. `"$kelola_bin" -i` runs as the login, no sudo, with `PHPRC` and
+///    `PHP_INI_SCAN_DIR` unset (sudo's env_reset drops them for `-t`). Its
+///    [_phpInfoKeys] values are taken only when they are plain absolute
+///    paths and are only ever quoted variables; each is walked.
+/// 2. [webPhpConfigRoots], every `/etc/php[0-9]*` and [webPhpConfigFiles],
+///    each that exists; none at all is `missing`. [webPhpModuleDirs] and
+///    every `/usr/lib/php[0-9]*`, each that exists.
+/// 3. `kelola_mode=p` include walk ([_includeShell]) from each
+///    [webPhpFpmMainConfigGlobs] match (none is `missing`), from php.ini and
+///    from every `.ini` in the scan dir: absolute `include=` followed (a
+///    relative one is `unsupported`), and every absolute `extension=` /
+///    `zend_extension=` (also as a pool's `php_value[...]` /
+///    `php_admin_value[...]`) walked as a file.
+void _phpFpmConfigShell(StringBuffer b, String bin) {
+  const pre = r'"$kelola_pre"';
+  const unread = r'{ kelola_no "$kelola_bin" unreadable; return 1; }';
+  b
+    ..writeln('  kelola_bin=$bin')
+    ..writeln(
+      r'  if ! kelola_v=$(unset PHPRC PHP_INI_SCAN_DIR; "$kelola_bin" -i '
+      r'2>/dev/null); then kelola_no "$kelola_bin" unreadable; return 1; fi',
+    );
+  for (final (j, k) in _phpInfoKeys.indexed) {
+    b
+      ..writeln("  kelola_iopt '$k' || $unread")
+      ..writeln('  kelola_pi$j=\$kelola_o');
+  }
+  b
+    ..writeln(
+      '  for kelola_pv in '
+      '${[for (var j = 0; j < _phpInfoKeys.length; j++) '"\$kelola_pi$j"'].join(' ')}; do',
+    )
+    ..writeln(r'    [ -n "$kelola_pv" ] || continue')
+    ..writeln(r'    if [ -d "$kelola_pv" ]; then')
+    ..writeln(r'      kelola_root "$kelola_pv" opt || return 1')
+    ..writeln('    else')
+    ..writeln(r'      kelola_file "$kelola_pv" opt || return 1')
+    ..writeln('    fi')
+    ..writeln('  done')
+    ..writeln('  kelola_r=0')
+    ..writeln(
+      '  for kelola_m in '
+      '${webPhpConfigRoots.map((d) => '"\$kelola_pre$d"').join(' ')} '
+      '$pre/etc/php$webPhpVersionedGlob; do',
+    )
+    ..writeln(r'    if [ -e "$kelola_m" ] || [ -L "$kelola_m" ]; then kelola_r=1; fi')
+    ..writeln(r'    kelola_root "$kelola_m" opt || return 1')
+    ..writeln('  done')
+    ..writeln(
+      '  for kelola_m in '
+      '${webPhpConfigFiles.map((f) => '"\$kelola_pre$f"').join(' ')}; do',
+    )
+    ..writeln(r'    if [ -e "$kelola_m" ] || [ -L "$kelola_m" ]; then kelola_r=1; fi')
+    ..writeln(r'    kelola_file "$kelola_m" opt || return 1')
+    ..writeln('  done')
+    ..writeln(
+      '  if [ "\$kelola_r" = 0 ]; then kelola_no '
+      '"\$kelola_pre${webPhpConfigRoots.first}" missing; return 1; fi',
+    )
+    ..writeln(
+      '  for kelola_m in '
+      '${webPhpModuleDirs.map((d) => '"\$kelola_pre$d"').join(' ')} '
+      '$pre/usr/lib/php$webPhpVersionedGlob; do',
+    )
+    ..writeln(r'    kelola_root "$kelola_m" opt || return 1')
+    ..writeln('  done')
+    // Includes and extensions, as the FPM config test reads them.
+    ..writeln('  kelola_mode=p')
+    ..writeln('  kelola_r=0')
+    ..writeln(
+      '  for kelola_mf in '
+      '${webPhpFpmMainConfigGlobs.map((g) => '$pre${_quoteUntilGlob(g)}').join(' ')}; do',
+    )
+    ..writeln(r'    if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then')
+    ..writeln('      kelola_r=1')
+    ..writeln(r"      kelola_bfs " r'"$kelola_mf"' " '' '' || return 1")
+    ..writeln('    fi')
+    ..writeln('  done')
+    ..writeln(
+      '  if [ "\$kelola_r" = 0 ]; then kelola_no '
+      '"\$kelola_pre${webPhpFpmMainConfigGlobs.first}" missing; return 1; fi',
+    )
+    ..writeln(
+      r'  if [ -n "$kelola_pi0" ] && { [ -e "$kelola_pi0" ] || '
+      r'[ -L "$kelola_pi0" ]; }; then',
+    )
+    ..writeln(r"    kelola_bfs " r'"$kelola_pi0"' " '' '' || return 1")
+    ..writeln('  fi')
+    ..writeln(r'  if [ -n "$kelola_pi1" ] && [ -d "$kelola_pi1" ]; then')
+    ..writeln(r'    for kelola_mf in "$kelola_pi1"/*.ini; do')
+    ..writeln(r'      if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then')
+    ..writeln(r"        kelola_bfs " r'"$kelola_mf"' " '' '' || return 1")
+    ..writeln('      fi')
+    ..writeln('    done')
+    ..writeln('  fi');
+}
+
+/// [glob] (a constant) as shell text: the part before its first glob
+/// character in double quotes, the rest bare so the shell expands it.
+String _quoteUntilGlob(String glob) {
+  final i = glob.indexOf(RegExp(r'[*?\[]'));
+  if (i < 0) return '"$glob"';
+  return '"${glob.substring(0, i)}"${glob.substring(i)}';
+}
+
 /// Shell (part of [_configTrustShell]) that resolves the server's includes
 /// on the host, as the login, from the main config file:
 /// `kelola_bfs MAIN INCLUDE_BASE MODULE_BASE`, with `kelola_mode` `n`
-/// (nginx) or `a` (Apache).
+/// (nginx), `a` (Apache) or `p` (PHP-FPM, see below).
+///
+/// Mode `p` reads ini syntax line by line (`;` / `#` comments and `[section]`
+/// lines skipped, `key = value`, a quoted value unquoted): `include=` with an
+/// absolute value is `I` (a relative one, which FPM resolves against its
+/// prefix, is `U`); an `extension` / `zend_extension` key (also a pool's
+/// `php_value[...]` / `php_admin_value[...]`) with an absolute value is `M`,
+/// with a plain name (resolved in `extension_dir`, which is walked) nothing,
+/// and with anything else (a `/`, which PHP resolves against the working
+/// directory, `..`, `${VAR}`, a space) `X`; a non-empty `opcache.preload`,
+/// which runs PHP code at startup, is `U`.
 ///
 /// Breadth-first over the config files, each visited once (so an include
 /// loop ends), every one walked strictly (`kelola_walk`) and read with a
@@ -810,7 +972,36 @@ function apache(s,  n, a, d, j) {
   else if (d == "loadfile") { if (n >= 2) { for (j = 2; j <= n; j++) emit("M", unq(a[j])) } else print "X" }
   else if (d == "serverroot") { if (n == 2) emit("R", unq(a[2])); else print "X" }
 }
+function ext(k) {
+  return k == "extension" || k == "zend_extension" || k == "php_value[extension]" || k == "php_admin_value[extension]" || k == "php_value[zend_extension]" || k == "php_admin_value[zend_extension]"
+}
+function preload(k) {
+  return k == "opcache.preload" || k == "php_value[opcache.preload]" || k == "php_admin_value[opcache.preload]"
+}
 BEGIN { sq = sprintf("%c", 39); ok = "^[]A-Za-z0-9._/+@*?[-]+$"; ntok = 0; tok = ""; intok = 0; q = ""; buf = "" }
+m == "p" {
+  s = $0
+  sub(/\r$/, "", s)
+  sub(/^[ \t]+/, "", s)
+  f = substr(s, 1, 1)
+  if (s == "" || f == ";" || f == "#" || f == "[") next
+  e = index(s, "=")
+  if (e == 0) next
+  k = substr(s, 1, e - 1)
+  v = substr(s, e + 1)
+  sub(/[ \t]+$/, "", k)
+  k = tolower(unq(k))
+  sub(/^[ \t]+/, "", v)
+  sub(/[ \t]+$/, "", v)
+  v = unq(v)
+  if (k == "include") { if (substr(v, 1, 1) == "/") emit("I", v); else print "U" }
+  else if (ext(k)) {
+    if (substr(v, 1, 1) == "/") emit("M", v)
+    else if (v !~ /^[A-Za-z0-9._+@-]+$/ || index(v, "..") > 0) print "X"
+  }
+  else if (preload(k)) { if (v != "") print "U" }
+  next
+}
 m == "a" {
   s = $0
   sub(/\r$/, "", s)
@@ -863,6 +1054,17 @@ kelola_vopt() {
   kelola_o=${kelola_v#*" --$1="}
   kelola_o=${kelola_o%%" "*}
   kelola_o=${kelola_o%%"$kelola_nl"*}
+  case "$kelola_o" in /*) ;; *) return 1 ;; esac
+  case "$kelola_o" in *[!A-Za-z0-9._/+@-]*|*..*|*//*) return 1 ;; esac
+}
+kelola_iopt() {
+  kelola_o=
+  case "$kelola_nl$kelola_v" in *"$kelola_nl$1 => "*) ;; *) return 1 ;; esac
+  kelola_o=$kelola_nl$kelola_v
+  kelola_o=${kelola_o#*"$kelola_nl$1 => "}
+  kelola_o=${kelola_o%%"$kelola_nl"*}
+  kelola_o=${kelola_o%%" => "*}
+  if [ "$kelola_o" = '(none)' ]; then kelola_o=; return 0; fi
   case "$kelola_o" in /*) ;; *) return 1 ;; esac
   case "$kelola_o" in *[!A-Za-z0-9._/+@-]*|*..*|*//*) return 1 ;; esac
 }
@@ -1394,13 +1596,20 @@ class WebGrantRefusedException extends KelolaException {
   final WebGrantConfigRefusal? config;
 }
 
-/// Which web server a systemd [unit] starts: `nginx` / `nginx.service`, or
-/// Apache's `apache2` / `httpd` (with or without `.service`). Null for
-/// anything else, including look-alikes such as `nginx-exporter`.
+/// `php-fpm`, `php8.3-fpm` / `php83-fpm`, `php-fpm83`: a PHP-FPM unit name
+/// without `.service`, whole name only.
+final _phpFpmUnit = RegExp(r'^(?:php-fpm|php\d+(?:\.\d+)?-fpm|php-fpm\d+)$');
+
+/// Which web server a systemd [unit] starts: `nginx` / `nginx.service`,
+/// Apache's `apache2` / `httpd`, or PHP-FPM's `php-fpm`, `php8.3-fpm`,
+/// `php-fpm83` (each with or without `.service`). Null for anything else,
+/// including look-alikes such as `nginx-exporter`, `php-fpm-exporter` or
+/// `php8.3-fpm-extra`.
 ServiceId? webServerForUnit(String unit) {
   final base = unit.endsWith('.service')
       ? unit.substring(0, unit.length - '.service'.length)
       : unit;
+  if (_phpFpmUnit.hasMatch(base)) return ServiceId.phpFpm;
   return switch (base) {
     'nginx' => ServiceId.nginx,
     'apache2' || 'httpd' => ServiceId.apache,
@@ -1408,11 +1617,24 @@ ServiceId? webServerForUnit(String unit) {
   };
 }
 
-/// A web server unit whose lifecycle lines (start, stop, restart, reload)
-/// Kelola writes only when its config is root-controlled: a start, restart
-/// or reload as root loads the same config and modules as the config test
-/// ([_configTrustShell]), and Apache's stop goes through `apachectl`, which
-/// sources `envvars` as root.
+/// Whether [bin] may be the config-test binary the gates run for [id]: for
+/// nginx and Apache one of [webConfigTestBinaryNames] in
+/// [webGrantSystemDirs]; for PHP-FPM a [isPhpFpmBinaryName] there. Never for
+/// another id.
+bool _gateBinaryOk(ServiceId id, String? bin) {
+  if (bin == null) return false;
+  if (id == ServiceId.phpFpm) {
+    final name = bin.substring(bin.lastIndexOf('/') + 1);
+    return isPhpFpmBinaryName(name) && isGrantableWebBinary(bin, name);
+  }
+  return webConfigTestBinaryNames(id).any((n) => isGrantableWebBinary(bin, n));
+}
+
+/// A web server or PHP-FPM unit whose lifecycle lines (start, stop, restart,
+/// reload) Kelola writes only when its config is root-controlled: a start,
+/// restart or reload as root loads the same config and modules as the
+/// config test ([_configTrustShell]), and Apache's stop goes through
+/// `apachectl`, which sources `envvars` as root.
 class WebUnitGate {
   const WebUnitGate({required this.unit, required this.id, this.binary});
 
@@ -1420,21 +1642,22 @@ class WebUnitGate {
   final String unit;
   final ServiceId id;
 
-  /// The server binary the check asks for its config path (nginx `-V`), as
-  /// the probes pick it ([safeWebBinary]); it must pass its own walk. Null
-  /// when unknown: nginx then fails closed, Apache needs none.
+  /// The server binary the check asks for its config paths (nginx `-V`,
+  /// PHP-FPM `-i`), as [configTestBinaryFor] picks it; it must pass its own
+  /// walk. Null when unknown: nginx and PHP-FPM then fail closed, Apache
+  /// needs none.
   final String? binary;
 }
 
-/// The gates for the host's own web server units in [services] (never a
-/// container), plus [hintUnit] when it is a web server unit, one per unit.
-/// Empty when none is a web server, so nothing changes for other hosts.
+/// The gates for the host's own web server and PHP-FPM units in [services]
+/// (never a container), plus [hintUnit] when it is one, one per unit. Empty
+/// when none is, so nothing changes for other hosts.
 List<WebUnitGate> webUnitGatesFor({
   required Iterable<DetectedService> services,
   String? hintUnit,
 }) {
   final out = <WebUnitGate>[];
-  void add(String? unit, ServiceId? id, Map<String, String> binaries) {
+  void add(String? unit, ServiceId? id, DetectedService? s) {
     if (unit == null || id == null) return;
     if (!isSudoersSafeUnitName(unit) || unit.contains(r'\')) return;
     if (webServerForUnit(unit) != id) return;
@@ -1443,19 +1666,31 @@ List<WebUnitGate> webUnitGatesFor({
       WebUnitGate(
         unit: unit,
         id: id,
-        binary: safeWebBinary(binaries, webConfigTestBinaryNames(id)),
+        binary: s == null ? null : configTestBinaryFor(s),
       ),
     );
   }
 
   for (final s in services) {
     if (s.inContainer) continue;
-    add(s.unit, s.id, s.binaries);
+    add(s.unit, s.id, s);
   }
   if (hintUnit != null) {
     final id = webServerForUnit(hintUnit);
     final known = services.where((s) => !s.inContainer && s.id == id);
-    add(hintUnit, id, known.isEmpty ? const {} : known.first.binaries);
+    // The hint's own unit picks the binary (PHP-FPM pairs by its version).
+    add(
+      hintUnit,
+      id,
+      known.isEmpty
+          ? null
+          : DetectedService(
+              id: known.first.id,
+              state: known.first.state,
+              unit: hintUnit,
+              binaries: known.first.binaries,
+            ),
+    );
   }
   return out;
 }
@@ -1471,7 +1706,8 @@ List<String> webUnitLines(String user, String unit) => [
 /// for each of [gates] whose config passes the config test's check
 /// ([_configTrustShell], with the binary walked first). A failing gate
 /// prints `<marker> <unit b64> <path b64> <reason>` and leaves `KELOLA_U<j>`
-/// at 0. nginx with no known binary fails closed without running anything.
+/// at 0. nginx or PHP-FPM with no grantable binary ([_gateBinaryOk]), and
+/// any other id, fails closed without running anything.
 ///
 /// [owners] and [prefix] exist for tests only, as in [buildWebGrantScript].
 String webUnitConfigGateShell(
@@ -1486,10 +1722,7 @@ String webUnitConfigGateShell(
   for (final (j, g) in gates.indexed) {
     final m = '$marker ${b64(g.unit)}';
     final bin = g.binary;
-    if (g.id == ServiceId.nginx &&
-        (bin == null ||
-            !webConfigTestBinaryNames(g.id)
-                .any((n) => isGrantableWebBinary(bin, n)))) {
+    if (g.id != ServiceId.apache && !_gateBinaryOk(g.id, bin)) {
       b
         ..writeln('KELOLA_U$j=0')
         ..writeln("printf '%s %s %s\n' '$m' - unreadable");
@@ -1569,7 +1802,8 @@ class WebConfigTrustProbe extends Probe<WebGrantConfigRefusal?> {
 
   final ServiceId id;
 
-  /// The server binary (`/usr/sbin/nginx`); must be grantable for nginx.
+  /// The server binary (`/usr/sbin/nginx`, `/usr/sbin/php-fpm8.3`); must be
+  /// grantable for nginx and PHP-FPM ([_gateBinaryOk]).
   final String binary;
 
   @override
@@ -1577,9 +1811,7 @@ class WebConfigTrustProbe extends Probe<WebGrantConfigRefusal?> {
 
   @override
   String command(HostFacts facts) {
-    final names = webConfigTestBinaryNames(id);
-    if (id == ServiceId.nginx &&
-        !names.any((n) => isGrantableWebBinary(binary, n))) {
+    if (id != ServiceId.apache && !_gateBinaryOk(id, binary)) {
       return 'exit 2';
     }
     return 'set -eu\n'
