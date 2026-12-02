@@ -3801,6 +3801,61 @@ cp "\$src" "\$dst"''');
           expect(r.reason, WebConfigRefusalReason.unreadable);
         });
 
+        /// [tree]'s stub moved to `real/` and linked from `sbin/`, so PHP
+        /// searches `real/` (the resolved binary's directory) for php.ini.
+        String linkedStub(String stubPath) {
+          final real = '${sub('real').path}/php-fpm8.3';
+          File(stubPath).renameSync(real);
+          Link(stubPath).createSync(real);
+          return stubPath;
+        }
+
+        test('$shell: a php.ini beside the resolved binary is read', () async {
+          if (!go(shell)) return;
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          untrust(evil);
+          final t = tree();
+          final s = linkedStub(t.stub);
+          final ini = file(
+            '${root.path}/real/php.ini',
+            body: '[PHP]\nextension=$evil\n',
+          ).path;
+          final (passed, r) = await gate(s, shell);
+          expect(passed, isFalse);
+          // -i (the stub) names the compiled-dir php.ini, not this one.
+          expect(r!.path, anyOf(ini, evil));
+        });
+
+        test('$shell: a php.ini beside the resolved binary the login cannot read is refused', () async {
+          if (!go(shell)) return;
+          if (isRoot) {
+            markTestSkipped('root reads every file; needs a non-root login');
+            return;
+          }
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          untrust(evil);
+          final t = tree();
+          final s = linkedStub(t.stub);
+          final ini = file(
+            '${root.path}/real/php.ini',
+            mode: '000',
+            body: '[PHP]\nextension=$evil\n',
+          ).path;
+          refused(
+            await gate(s, shell),
+            path: ini,
+            reason: WebConfigRefusalReason.unreadable,
+          );
+        });
+
+        test('$shell: a symlinked binary with nothing beside it passes', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final (passed, refusal) = await gate(linkedStub(t.stub), shell);
+          expect(refusal, isNull);
+          expect(passed, isTrue);
+        });
+
         test('$shell: a -i value that is not a plain path is refused', () async {
           if (!go(shell)) return;
           final t = tree();

@@ -795,7 +795,9 @@ const webPhpIniGlobs = [
 ///    [_phpInfoKeys] values are taken only when they are plain absolute
 ///    paths and are only ever quoted variables; the first three are walked.
 /// 2. The php.ini root would load is the first that exists of
-///    `php-fpm-fcgi.ini` then `php.ini`, each in the binary's directory then
+///    `php-fpm-fcgi.ini` then `php.ini`, each in the resolved binary's
+///    directory (symlinks followed, as PHP's realpath does; both read by the
+///    include walk whenever they exist) then
 ///    the compiled directory (which must be searchable); `-i` must name
 ///    exactly it (or `(none)` when there is none), else `unreadable`.
 /// 3. [webPhpConfigRoots], every `/etc/php[0-9]*` and [webPhpConfigFiles],
@@ -834,8 +836,12 @@ void _phpFpmConfigShell(StringBuffer b, String bin) {
     ..writeln(r'      kelola_file "$kelola_pv" opt || return 1')
     ..writeln('    fi')
     ..writeln('  done')
-    // Which php.ini root loads; -i (as the login) must agree.
-    ..writeln(r'  kelola_pd=${kelola_bin%/*}')
+    // Which php.ini root loads; -i (as the login) must agree. PHP searches
+    // the directory of the resolved binary (VCWD_REALPATH), so the walk's
+    // final, symlink-free path decides it.
+    ..writeln(r'  kelola_walk "$kelola_bin" || return 1')
+    ..writeln(r'  kelola_pd=${cur%/*}')
+    ..writeln(r'  kelola_pd=${kelola_pd:-/}')
     ..writeln(r'  kelola_pc="$kelola_pd/php-fpm-fcgi.ini"')
     ..writeln(r'  if [ -n "$kelola_pi3" ]; then')
     ..writeln(r'    if kelola_walk "$kelola_pi3"; then')
@@ -915,7 +921,7 @@ void _phpFpmConfigShell(StringBuffer b, String bin) {
     ..writeln(
       '  for kelola_mf in '
       '${webPhpIniGlobs.map((g) => '$pre${_quoteUntilGlob(g)}').join(' ')} '
-      r'"$kelola_pi0"; do',
+      r'"$kelola_pi0" "$kelola_pd/php-fpm-fcgi.ini" "$kelola_pd/php.ini"; do',
     )
     ..writeln(r'    [ -n "$kelola_mf" ] || continue')
     ..writeln(r'    if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then')
