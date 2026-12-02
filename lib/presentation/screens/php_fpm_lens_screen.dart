@@ -48,6 +48,19 @@ List<String>? phpFpmReadGrantFor({
   required DetectedService service,
   required HostFacts? facts,
   PhpFpmLens? lens,
+}) => phpFpmReadGrant(
+  host: host,
+  service: service,
+  facts: facts,
+  lens: lens,
+)?.lines;
+
+/// [phpFpmReadGrantFor] as the grant the Enable flow writes.
+WebSudoersGrant? phpFpmReadGrant({
+  required Host host,
+  required DetectedService service,
+  required HostFacts? facts,
+  PhpFpmLens? lens,
 }) {
   if (facts == null ||
       service.id != ServiceId.phpFpm ||
@@ -66,7 +79,7 @@ List<String>? phpFpmReadGrantFor({
     toolPaths: lens?.toolPaths ?? const {},
     errorLog: lens?.errorLogPath ?? phpFpmPaths(tag, facts).defaultErrorLog,
     unit: unit,
-  )?.lines;
+  );
 }
 
 /// Pools stat: `unknown` when no pool was found and the pool files could

@@ -90,6 +90,19 @@ List<String>? dbReadGrantFor({
   required DetectedService service,
   required HostFacts? facts,
   required SudoFlavor? flavor,
+}) => dbReadGrant(
+  host: host,
+  service: service,
+  facts: facts,
+  flavor: flavor,
+)?.lines;
+
+/// [dbReadGrantFor] as the grant the Enable flow writes.
+WebSudoersGrant? dbReadGrant({
+  required Host host,
+  required DetectedService service,
+  required HostFacts? facts,
+  required SudoFlavor? flavor,
 }) {
   if (facts == null || service.inContainer) return null;
   return WebSudoersGrant.tryCreate(
@@ -97,7 +110,7 @@ List<String>? dbReadGrantFor({
     id: service.id,
     binaries: service.binaries,
     flavor: flavor,
-  )?.lines;
+  );
 }
 
 /// Connections stat: `42/151`; `unknown` when not read.
