@@ -1,0 +1,67 @@
+/// M53 Decision 2: an exact argv as the command part of one sudoers line.
+library;
+
+/// The only `--` tokens an argv may hold: the database lens's fixed client
+/// flags (`dbClientArgv`). Anything else starting with `--` could be an
+/// option smuggled in through a SQL constant.
+const sudoersFixedLongFlags = {
+  '--force',
+  '--skip-raw',
+  '--column-names',
+  '--skip-vertical',
+  '--connect-timeout=5',
+};
+
+/// Sudoers wildcards and regex anchors (`* ? [ ]`, `^ $`), the negation and
+/// comment characters (`! #`), the quote that `""` and older listings use,
+/// and every control character (a tab or line break would end or split the
+/// rule).
+final _refused = RegExp(r'[*?\[\]!#"^$\x00-\x1f\x7f]');
+
+/// [argv] joined with single spaces, with `\` `,` `:` `=` escaped with a
+/// backslash, for the command part of a sudoers line. Sudo matches the
+/// space-joined argv of the call against this text exactly (no wildcard is
+/// ever written).
+///
+/// Throws [ArgumentError] when an element is empty, holds any of
+/// `* ? [ ] ^ $ ! # "` or a control character, starts or ends with a space,
+/// or holds two spaces in a row (sudoers collapses unescaped whitespace runs,
+/// so the rule would never match), or when a token starts with `--` and is
+/// not one of [sudoersFixedLongFlags].
+String sudoersEscapeArgs(List<String> argv) {
+  if (argv.isEmpty) throw ArgumentError.value(argv, 'argv', 'empty');
+  for (final a in argv) {
+    if (a.isEmpty) throw ArgumentError.value(a, 'argv', 'empty element');
+    if (_refused.hasMatch(a)) {
+      throw ArgumentError.value(a, 'argv', 'sudoers special character');
+    }
+    if (a.startsWith(' ') || a.endsWith(' ') || a.contains('  ')) {
+      throw ArgumentError.value(a, 'argv', 'whitespace sudoers would collapse');
+    }
+    for (final t in a.split(' ')) {
+      if (t.startsWith('--') && !sudoersFixedLongFlags.contains(t)) {
+        throw ArgumentError.value(a, 'argv', 'unexpected long option');
+      }
+    }
+  }
+  return argv
+      .join(' ')
+      .replaceAllMapped(RegExp(r'[\\,:=]'), (m) => '\\${m[0]}');
+}
+
+/// [sudoersEscapeArgs] undone: `\x` read as `x` for every character, as
+/// sudoers and its listings read a command. Text without a backslash is
+/// returned as is.
+String sudoersUnescapeArgs(String text) {
+  if (!text.contains(r'\')) return text;
+  final b = StringBuffer();
+  for (var i = 0; i < text.length; i++) {
+    final c = text[i];
+    if (c == r'\' && i + 1 < text.length) {
+      b.write(text[++i]);
+    } else {
+      b.write(c);
+    }
+  }
+  return b.toString();
+}

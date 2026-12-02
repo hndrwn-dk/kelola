@@ -128,6 +128,7 @@ class PhpFpmLens {
     this.errorLogPath,
     this.otherVersions = const [],
     this.sectionErrors = const {},
+    this.toolPaths = const {},
   });
 
   final String? activeState;
@@ -139,6 +140,10 @@ class PhpFpmLens {
   final int? masterPid;
   final List<String> errorLogTail;
   final String? errorLogPath;
+
+  /// R3: tool name -> absolute path (`tail`), as `command -v` printed it;
+  /// the error log grant line uses it.
+  final Map<String, String> toolPaths;
 
   /// Other installed PHP-FPM versions (Decision 5): `also installed`.
   final List<String> otherVersions;

@@ -44,6 +44,7 @@ PhpFpmLens parsePhpFpmLens(
 }) {
   final sections = <PhpFpmSection, _Section>{};
   final top = _Section();
+  _Section? tools;
   _Section? cur = top;
   for (final raw in stdout.split('\n')) {
     final line = raw.endsWith('\r') ? raw.substring(0, raw.length - 1) : raw;
@@ -51,6 +52,11 @@ PhpFpmLens parsePhpFpmLens(
       final text = line.substring(1);
       cur?.data.add(text);
       cur?.items.add((key: null, value: text));
+      continue;
+    }
+    if (line == '---TOOLS---') {
+      // First occurrence wins, as for the sections.
+      cur = tools == null ? (tools = _Section()) : null;
       continue;
     }
     final sec = _markers[line];
@@ -190,8 +196,26 @@ PhpFpmLens parsePhpFpmLens(
     errorLogPath: logPath != null && _grantablePath(logPath) ? logPath : null,
     otherVersions: List.unmodifiable(otherVersions),
     sectionErrors: errors,
+    toolPaths: _tools(tools),
   );
 }
+
+/// R3: `|tail <path>` lines; only a plain absolute path is kept (the web
+/// lens's check).
+Map<String, String> _tools(_Section? sec) {
+  final out = <String, String>{};
+  for (final l in sec?.data ?? const <String>[]) {
+    final parts = l.trim().split(' ');
+    if (parts.length != 2 || parts[0] != 'tail') continue;
+    final p = parts[1];
+    if (p.length <= 4096 && _toolPath.hasMatch(p) && !p.contains('..')) {
+      out['tail'] = p;
+    }
+  }
+  return Map.unmodifiable(out);
+}
+
+final _toolPath = RegExp(r'^/[A-Za-z0-9._/+-]+$');
 
 class _PoolCfg {
   _PoolCfg(this.file);

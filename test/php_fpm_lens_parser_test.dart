@@ -373,4 +373,29 @@ void main() {
       expect(levels, sorted);
     });
   });
+
+  group('R3: tools', () {
+    test('a safe tail path is kept; anything else is dropped', () {
+      expect(
+        _parse('---TOOLS---\n|tail /usr/bin/tail\n${_clean()}').toolPaths,
+        {'tail': '/usr/bin/tail'},
+      );
+      for (final bad in [
+        '|tail tail',
+        '|tail /usr/bin/../tmp/tail',
+        '|tail /usr/bin/ta il',
+        '|openssl /usr/bin/openssl',
+        '|tail /usr/bin/tail extra',
+        '@tail=/usr/bin/tail',
+      ]) {
+        expect(
+          _parse('---TOOLS---\n$bad\n${_clean()}').toolPaths,
+          isEmpty,
+          reason: bad,
+        );
+      }
+      // An old read without the section.
+      expect(_parse(_clean()).toolPaths, isEmpty);
+    });
+  });
 }

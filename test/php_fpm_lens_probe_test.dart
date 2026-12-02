@@ -115,6 +115,14 @@ void main() {
       expect(idx, [...idx]..sort());
     });
 
+    test('R3: tools section prints the tail path the grant uses', () {
+      final c = probe.command(_apt);
+      final tools = c.indexOf('echo ---TOOLS---');
+      expect(tools, greaterThan(0));
+      expect(tools, lessThan(c.indexOf('---ACTIVE---')));
+      expect(c, contains(r'''case "$T" in /*) printf '|tail %s\n' "$T" ;; esac'''));
+    });
+
     test('config test: plain then sudo -n, exact argv', () {
       final c = probe.command(_apt);
       expect(c, contains(r'"$B" -t'));
@@ -245,6 +253,7 @@ echo "NOTICE: configuration file x test is successful" >&2
       final l = p.parse(r.stdout as String, '', 0);
       expect(l.configOk, isTrue);
       expect(l.sectionErrors.keys, contains(PhpFpmSection.pools));
+      expect(l.toolPaths['tail'], startsWith('/'));
     });
   });
 }

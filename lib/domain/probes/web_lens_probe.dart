@@ -154,7 +154,7 @@ String containerWebScript(ServiceId id, String flag) {
 ///
 /// Privileged reads run plain first, then the same argv under `sudo -n`, so the
 /// exact-argv lines in `/etc/sudoers.d/kelola-web` (§7b) match:
-/// `<bin> -t`, `<nginx> -T` / `<ctl> -S`,
+/// `<bin> -t`, `<nginx> -T` / `<ctl> -S`, `<ctl> -M` (M53, Apache host only),
 /// `<openssl> x509 -noout -enddate -subject -ext subjectAltName -in <path>`,
 /// `<tail> -n 60 <error log>`, `<tail> -n 2000 <access log>`.
 ///
@@ -324,6 +324,15 @@ class WebLensProbe extends Probe<WebLens> {
       r'if o=$(try "$T" -n 2000 "$a" </dev/null); then echo @read=ok;',
       r'''  [ -z "$o" ] || out "$(printf '%s\n' "$o" | awk '{print $9}' | sort | uniq -c)"''',
       r'else echo @read=fail; fi',
+      // M53: whether Apache loads mod_php, for the LAMP label. Same argv
+      // as the `<ctl> -M` line in kelola-web; only lines naming php are
+      // kept.
+      if (_apache) ...[
+        'echo ---MODULES---',
+        r'if o=$(try "$B" -M </dev/null); then echo @read=ok;',
+        r'''  out "$(printf '%s\n' "$o" | grep -i php | head -n 20)"''',
+        r'else echo @read=fail; fi',
+      ],
       'true',
     ].join('\n');
   }

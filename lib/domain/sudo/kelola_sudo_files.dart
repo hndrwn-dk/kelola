@@ -3,9 +3,13 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
+import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/sudoers_install_script.dart';
 import 'package:kelola/domain/sudo/web_sudoers_grant.dart';
 import 'package:kelola/domain/units/shell_quote.dart';
@@ -40,6 +44,50 @@ String kelolaSudoRuleCommand(String line) {
   const tag = ' NOPASSWD: ';
   final at = line.indexOf(tag);
   return at < 0 ? line.trim() : line.substring(at + tag.length).trim();
+}
+
+/// Longest command a rule row shows whole ([kelolaSudoRuleShortCommand]).
+const kelolaSudoRuleShortMax = 80;
+
+/// [kelolaSudoRuleCommand] for a rule row: cut to [kelolaSudoRuleShortMax]
+/// characters plus `…` when longer (the M53 database lines hold their whole
+/// SQL). The removal sheet shows the full command.
+String kelolaSudoRuleShortCommand(String line) {
+  final cmd = kelolaSudoRuleCommand(line);
+  return cmd.length <= kelolaSudoRuleShortMax
+      ? cmd
+      : '${cmd.substring(0, kelolaSudoRuleShortMax)}…';
+}
+
+/// The run-as user of a file line (`<user> ALL=(<runas>) NOPASSWD: …`), or
+/// null for a bare command (a listing line).
+String? _ruleRunAs(String line) {
+  final at = line.indexOf(' NOPASSWD: ');
+  if (at < 0) return null;
+  return RegExp(r'=\(([^)]*)\)\s*$').firstMatch(line.substring(0, at))?[1];
+}
+
+/// M53 Decision 2: which database lens line [command] is (file text with
+/// its sudoers escapes, or a listing's), or null. Only the exact argv
+/// `DbLensProbe` runs, for a client in [webGrantSystemDirs], counts.
+({DbEngine engine, String name})? _kelolaDbRule(String command) {
+  final plain = sudoersUnescapeArgs(command.trim());
+  final sp = plain.indexOf(' ');
+  if (sp < 0) return null;
+  final bin = plain.substring(0, sp);
+  final i = bin.lastIndexOf('/');
+  if (i <= 0 || !webGrantSystemDirs.contains(bin.substring(0, i))) {
+    return null;
+  }
+  final name = bin.substring(i + 1);
+  final engine = switch (name) {
+    'mariadb' || 'mysql' => DbEngine.mysqlFamily,
+    'psql' => DbEngine.postgres,
+    _ => null,
+  };
+  if (engine == null) return null;
+  if (dbClientArgv(engine, bin).join(' ') != plain) return null;
+  return (engine: engine, name: name);
 }
 
 /// The NOPASSWD commands a `sudo -n -l` listing grants, from classic sudo or
@@ -96,15 +144,38 @@ bool isKelolaSudoCommand(String command) {
   final bin = c.split(' ').first;
   final i = bin.lastIndexOf('/');
   if (i <= 0) return false;
-  return webGrantSystemDirs.contains(bin.substring(0, i)) &&
-      _kelolaBinaryNames.contains(bin.substring(i + 1));
+  if (!webGrantSystemDirs.contains(bin.substring(0, i))) return false;
+  final name = bin.substring(i + 1);
+  // M53: a database client counts only with the lens's exact argv; any
+  // other mysql / psql rule is someone else's.
+  if (const {'mariadb', 'mysql', 'psql'}.contains(name)) {
+    return _kelolaDbRule(c) != null;
+  }
+  return _kelolaBinaryNames.contains(name) || isPhpFpmBinaryName(name);
 }
 
 /// What a Kelola rule allows, in plain words ("Reload nginx.service").
 /// Takes a file line or a command; host text in it (unit names, paths) is
 /// only repeated. Anything unknown reads as "Run `command` as root".
 String describeKelolaSudoRule(String lineOrCommand) {
-  final cmd = normalizeSudoRule(kelolaSudoRuleCommand(lineOrCommand));
+  final raw = kelolaSudoRuleCommand(lineOrCommand);
+  // M53: the database lines, before the listing escapes are touched (their
+  // SQL holds `,` `:` `=`). A line's run-as user must be the one Kelola
+  // writes: root for MySQL, postgres for psql.
+  final db = _kelolaDbRule(raw);
+  if (db != null) {
+    final runAs = _ruleRunAs(lineOrCommand);
+    if (db.engine == DbEngine.postgres && (runAs ?? 'postgres') == 'postgres') {
+      return 'Read PostgreSQL status as postgres (metadata only)';
+    }
+    if (db.engine == DbEngine.mysqlFamily && (runAs ?? 'root') == 'root') {
+      // The SQL is the same for both; only `mariadb` names the server.
+      return db.name == 'mariadb'
+          ? 'Read MariaDB status (metadata only)'
+          : 'Read MySQL or MariaDB status (metadata only)';
+    }
+  }
+  final cmd = normalizeSudoRule(raw);
   if (cmd == 'ALL') return 'Run any command as root';
   // Shapes earlier versions wrote ([kelolaSudoRulesOutdated]): a refusal,
   // which in this file also denies the login's own password sudo; a bare
@@ -195,12 +266,16 @@ String describeKelolaSudoRule(String lineOrCommand) {
     case 'apachectl' || 'apache2ctl' || 'httpd':
       if (args == '-t') return 'Test the Apache config';
       if (args == '-S') return 'Print the Apache vhosts';
+      if (args == '-M') return 'List the Apache modules';
       return other;
     case 'openssl':
       final i = words.indexOf('-in');
       return i >= 0 && i == words.length - 2
           ? 'Read certificate ${last()}'
           : other;
+  }
+  if (isPhpFpmBinaryName(name) && args == '-t') {
+    return 'Test the PHP-FPM config';
   }
   return other;
 }

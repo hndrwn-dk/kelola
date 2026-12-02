@@ -5,13 +5,18 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/facts/enums.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
+import 'package:kelola/domain/probes/php_fpm_lens_probe.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
+import 'package:kelola/domain/sudo/sudo_flavor.dart';
+import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/unit_sudoers_grant.dart';
 
 /// M52 §7b: exact read rules for the web lenses. Written only from a lens,
@@ -136,21 +141,51 @@ bool isGrantableWebPath(String path) =>
     !path.contains('..') &&
     !path.contains('//');
 
+/// How the grant script gates one line ([buildWebGrantScript]).
+enum WebGrantLineKind {
+  /// Runs the server's config as root (`-t`, `-T`, `-S`, `-M`): installed
+  /// only when the config check passes (`KELOLA_CFG`).
+  configTest,
+
+  /// Names a cert or log path: installed only when that path's walk passes
+  /// (`KELOLA_Pj`).
+  path,
+
+  /// M53: PHP-FPM's error log, whose path comes from the FPM main config:
+  /// installed only when both the config check and the path's walk pass.
+  configPath,
+
+  /// M53 Decision 2: a database lens line. Its argv is fixed text (no host
+  /// path), so only its client binary is checked, like every binary
+  /// ([webBinaryTrustShell]); never walked as a path, never config-gated.
+  db,
+}
+
 /// The full sudoers lines (`<user> ALL=(root) NOPASSWD: <bin> <args>`) for
 /// the reads [WebLensProbe] and the config test in `ConfigTestedReloadProbe`
 /// run under `sudo -n`, byte for byte:
 ///
-/// - `<bin> -t`, and `<nginx> -T` or `<ctl> -S`;
+/// - `<bin> -t`, and `<nginx> -T` or `<ctl> -S` and `<ctl> -M`;
 /// - `<openssl> x509 -noout -enddate -subject -ext subjectAltName -in <cert>`,
 ///   one per cert;
 /// - `<tail> -n 60 <error log>`, `<tail> -n 2000 <access log>`.
+///
+/// M53, the same file:
+/// - PHP-FPM ([unit] picks the binary, as `PhpFpmLensProbe` does):
+///   `<php-fpm> -t` and `<tail> -n 200 <error log>`; the tail line only
+///   with the `-t` line, since both wait for the PHP-FPM config check.
+/// - MariaDB / MySQL: `<client> <dbClientArgv>` as root; PostgreSQL:
+///   `ALL=(postgres) NOPASSWD: <psql> <dbClientArgv>`. The client is the one
+///   `DbLensProbe` runs ([dbLensClient]); the argv is escaped with
+///   [sudoersEscapeArgs]. Only when [flavor] is [ClassicSudo] (Decision 2:
+///   sudo-rs is not yet known to match an escaped argument with spaces).
 ///
 /// [binaries] and [toolPaths] are as detected on the host. The server binary
 /// is the one the probes pick ([safeWebBinary]); a binary or tool gets lines
 /// only if it sits in [webGrantSystemDirs] under its own name. A path gets a
 /// line only if [isGrantableWebPath]. [certPaths] must be certificate paths
 /// (`WebLens.certsByPath` keys), never key paths. Empty when [user] could
-/// change the rule, or [id] is not nginx or Apache.
+/// change the rule, or [id] has no lens lines.
 List<String> webGrantLines({
   required String user,
   required ServiceId id,
@@ -159,6 +194,8 @@ List<String> webGrantLines({
   List<String> certPaths = const [],
   String? errorLog,
   String? accessLog,
+  String? unit,
+  SudoFlavor? flavor,
 }) => [
   for (final e in _webGrantEntries(
     user: user,
@@ -168,13 +205,17 @@ List<String> webGrantLines({
     certPaths: certPaths,
     errorLog: errorLog,
     accessLog: accessLog,
+    unit: unit,
+    flavor: flavor,
   ))
     e.line,
 ];
 
+typedef _Entry = ({String line, String? path, WebGrantLineKind kind});
+
 /// [webGrantLines], each with the cert or log path it names (null for the
-/// server binary's own lines).
-List<({String line, String? path})> _webGrantEntries({
+/// server binary's own lines and the database lines) and how it is gated.
+List<_Entry> _webGrantEntries({
   required String user,
   required ServiceId id,
   required Map<String, String> binaries,
@@ -182,54 +223,117 @@ List<({String line, String? path})> _webGrantEntries({
   required List<String> certPaths,
   required String? errorLog,
   required String? accessLog,
+  required String? unit,
+  required SudoFlavor? flavor,
 }) {
   // `ALL` in the user field would be every user.
   if (!_userName.hasMatch(user) || user.toUpperCase() == 'ALL') {
     return const [];
   }
-  if (id != ServiceId.nginx && id != ServiceId.apache) return const [];
-  final commands = <({String cmd, String? path})>[];
-
-  final names = webConfigTestBinaryNames(id);
-  final bin = safeWebBinary(binaries, names);
-  if (bin != null && names.any((n) => isGrantableWebBinary(bin, n))) {
-    commands
-      ..add((cmd: '$bin -t', path: null))
-      ..add((cmd: id == ServiceId.apache ? '$bin -S' : '$bin -T', path: null));
-  }
-
-  final openssl = toolPaths['openssl'];
-  if (isGrantableWebBinary(openssl, 'openssl')) {
-    for (final p in certPaths) {
-      if (!isGrantableWebPath(p)) continue;
-      commands.add((
-        cmd:
-            '$openssl x509 -noout -enddate -subject -ext subjectAltName '
-            '-in $p',
-        path: p,
-      ));
-    }
-  }
-
+  final commands = <({String cmd, String? path, WebGrantLineKind kind})>[];
+  var runAs = 'root';
   final tail = toolPaths['tail'];
-  if (isGrantableWebBinary(tail, 'tail')) {
-    if (errorLog != null && isGrantableWebPath(errorLog)) {
-      commands.add((cmd: '$tail -n 60 $errorLog', path: errorLog));
-    }
-    if (accessLog != null && isGrantableWebPath(accessLog)) {
-      commands.add((cmd: '$tail -n 2000 $accessLog', path: accessLog));
-    }
+  final tailOk = isGrantableWebBinary(tail, 'tail');
+
+  switch (id) {
+    case ServiceId.nginx || ServiceId.apache:
+      final names = webConfigTestBinaryNames(id);
+      final bin = safeWebBinary(binaries, names);
+      if (bin != null && names.any((n) => isGrantableWebBinary(bin, n))) {
+        const k = WebGrantLineKind.configTest;
+        commands
+          ..add((cmd: '$bin -t', path: null, kind: k))
+          ..add((
+            cmd: id == ServiceId.apache ? '$bin -S' : '$bin -T',
+            path: null,
+            kind: k,
+          ));
+        if (id == ServiceId.apache) {
+          commands.add((cmd: '$bin -M', path: null, kind: k));
+        }
+      }
+
+      final openssl = toolPaths['openssl'];
+      if (isGrantableWebBinary(openssl, 'openssl')) {
+        for (final p in certPaths) {
+          if (!isGrantableWebPath(p)) continue;
+          commands.add((
+            cmd:
+                '$openssl x509 -noout -enddate -subject -ext subjectAltName '
+                '-in $p',
+            path: p,
+            kind: WebGrantLineKind.path,
+          ));
+        }
+      }
+
+      if (tailOk) {
+        if (errorLog != null && isGrantableWebPath(errorLog)) {
+          commands.add((
+            cmd: '$tail -n 60 $errorLog',
+            path: errorLog,
+            kind: WebGrantLineKind.path,
+          ));
+        }
+        if (accessLog != null && isGrantableWebPath(accessLog)) {
+          commands.add((
+            cmd: '$tail -n 2000 $accessLog',
+            path: accessLog,
+            kind: WebGrantLineKind.path,
+          ));
+        }
+      }
+    case ServiceId.phpFpm:
+      final bin = phpFpmLensBinary(
+        DetectedService(
+          id: id,
+          state: ServiceState.installed,
+          unit: unit,
+          binaries: binaries,
+        ),
+      );
+      if (bin == null) return const [];
+      final name = bin.substring(bin.lastIndexOf('/') + 1);
+      if (!isGrantableWebBinary(bin, name)) return const [];
+      commands.add((cmd: '$bin -t', path: null, kind: WebGrantLineKind.configTest));
+      if (tailOk && errorLog != null && isGrantableWebPath(errorLog)) {
+        commands.add((
+          cmd: '$tail -n 200 $errorLog',
+          path: errorLog,
+          kind: WebGrantLineKind.configPath,
+        ));
+      }
+    case ServiceId.mariadb || ServiceId.mysql || ServiceId.postgres:
+      if (flavor is! ClassicSudo) return const [];
+      final names = dbClientNames(id);
+      final client = safeWebBinary(binaries, names);
+      if (client == null || !names.any((n) => isGrantableWebBinary(client, n))) {
+        return const [];
+      }
+      final String cmd;
+      try {
+        cmd = sudoersEscapeArgs(dbClientArgv(dbEngineFor(id), client));
+      } on ArgumentError {
+        // A SQL constant sudoers cannot hold exactly: no line at all.
+        return const [];
+      }
+      if (id == ServiceId.postgres) runAs = 'postgres';
+      commands.add((cmd: cmd, path: null, kind: WebGrantLineKind.db));
   }
 
   final seen = <String>{};
   return [
     for (final c in commands)
       if (seen.add(c.cmd))
-        (line: '$user ALL=(root) NOPASSWD: ${c.cmd}', path: c.path),
+        (
+          line: '$user ALL=($runAs) NOPASSWD: ${c.cmd}',
+          path: c.path,
+          kind: c.kind,
+        ),
   ];
 }
 
-/// Lens read rules for one web server, shown to the user before they are
+/// Lens read rules for one service, shown to the user before they are
 /// written to [kelolaWebSudoersPath].
 class WebSudoersGrant {
   const WebSudoersGrant._({
@@ -237,6 +341,7 @@ class WebSudoersGrant {
     required this.user,
     required this.lines,
     required this.linePaths,
+    required this.lineKinds,
     required this.configFiles,
   });
 
@@ -245,10 +350,14 @@ class WebSudoersGrant {
   final List<String> lines;
 
   /// For each of [lines], the cert or log path it names, or null (the
-  /// server binary's config test lines). The grant script checks each path
-  /// on the host and leaves out the lines of a path that fails; the config
-  /// test lines are left out unless the server config is root-controlled.
+  /// server binary's config test lines, the database lines). The grant
+  /// script checks each path on the host and leaves out the lines of a path
+  /// that fails.
   final List<String?> linePaths;
+
+  /// For each of [lines], how the grant script gates it: the config test
+  /// lines are left out unless the server config is root-controlled.
+  final List<WebGrantLineKind> lineKinds;
 
   /// Config files the lens's dump named (`WebLens.configFiles`), each
   /// checked on the host before a config test line is installed. Empty
@@ -267,6 +376,8 @@ class WebSudoersGrant {
     String? errorLog,
     String? accessLog,
     List<String> configFiles = const [],
+    String? unit,
+    SudoFlavor? flavor,
   }) {
     final entries = _webGrantEntries(
       user: user,
@@ -276,14 +387,17 @@ class WebSudoersGrant {
       certPaths: certPaths,
       errorLog: errorLog,
       accessLog: accessLog,
+      unit: unit,
+      flavor: flavor,
     );
     if (entries.isEmpty) return null;
-    final configTest = entries.any((e) => e.path == null);
+    final configTest = entries.any((e) => _configGated(e.kind));
     return WebSudoersGrant._(
       id: id,
       user: user,
       lines: List.unmodifiable([for (final e in entries) e.line]),
       linePaths: List.unmodifiable([for (final e in entries) e.path]),
+      lineKinds: List.unmodifiable([for (final e in entries) e.kind]),
       configFiles: configTest
           ? List.unmodifiable(configFiles.toSet().toList())
           : const [],
@@ -291,7 +405,7 @@ class WebSudoersGrant {
   }
 
   /// This grant with only the lines in [keep], in order, or null when none
-  /// is left. [configFiles] stay only while a config test line does.
+  /// is left. [configFiles] stay only while a config-gated line does.
   WebSudoersGrant? onlyLines(Set<String> keep) {
     final idx = [
       for (var i = 0; i < lines.length; i++)
@@ -299,20 +413,25 @@ class WebSudoersGrant {
     ];
     if (idx.isEmpty) return null;
     if (idx.length == lines.length) return this;
-    final paths = [for (final i in idx) linePaths[i]];
+    final kinds = [for (final i in idx) lineKinds[i]];
     return WebSudoersGrant._(
       id: id,
       user: user,
       lines: List.unmodifiable([for (final i in idx) lines[i]]),
-      linePaths: List.unmodifiable(paths),
-      configFiles: paths.contains(null) ? configFiles : const [],
+      linePaths: List.unmodifiable([for (final i in idx) linePaths[i]]),
+      lineKinds: List.unmodifiable(kinds),
+      configFiles: kinds.any(_configGated) ? configFiles : const [],
     );
   }
 
   /// The server binary of the config test lines, or null without them.
+  /// Without one no config check runs, so [WebGrantLineKind.configPath]
+  /// lines never come without it ([_webGrantEntries]).
   String? get configTestBinary {
     for (var i = 0; i < lines.length; i++) {
-      if (linePaths[i] == null) return _binaryOf(lines[i]);
+      if (lineKinds[i] == WebGrantLineKind.configTest) {
+        return _binaryOf(lines[i]);
+      }
     }
     return null;
   }
@@ -337,6 +456,9 @@ class WebSudoersGrant {
       sha256.convert(utf8.encode(lines.join('\n'))).toString();
 }
 
+bool _configGated(WebGrantLineKind k) =>
+    k == WebGrantLineKind.configTest || k == WebGrantLineKind.configPath;
+
 /// Remote sh that reads the sudo password on stdin (one line) and adds the
 /// grant's lines to [kelolaWebSudoersPath], keeping the lines already there.
 /// Same script as the per-unit grant ([buildSudoersGrantScript]), with the
@@ -345,10 +467,13 @@ class WebSudoersGrant {
 /// naming it ([webGrantSkippedMarker]). When every line is dropped, the
 /// script exits [webGrantNothingExit] before any sudo call.
 ///
-/// The config test lines (`-t`, `-T` / `-S`) run the server as root, and it
-/// loads the modules its config names, so they are gated too
+/// The config test lines (`-t`, `-T` / `-S`, `-M`) run the server as root,
+/// and it loads the modules its config names, so they are gated too
 /// ([_configTrustShell]): when the config is not root-controlled only they
-/// are left out ([webGrantConfigMarker]).
+/// are left out ([webGrantConfigMarker]). PHP-FPM's error log line needs
+/// both its path walk and that check ([WebGrantLineKind.configPath]). A
+/// database line ([WebGrantLineKind.db]) has no gate beyond its client's
+/// binary check, so a grant with one never stops early.
 ///
 /// [trustOwners] and [configPrefix] exist for tests only (see
 /// [webBinaryTrustShell]; [configPrefix] is put in front of every fixed
@@ -358,18 +483,36 @@ String buildWebGrantScript(
   @visibleForTesting List<String> trustOwners = const ['root'],
   @visibleForTesting String configPrefix = '',
 }) {
-  final paths = _distinctPaths(g.linePaths);
+  final paths = _distinctPaths(g.linePaths, g.lineKinds);
   const cfg = '[ "\$KELOLA_CFG" = 1 ]';
-  String gate(String? p) =>
-      p == null ? cfg : '[ "\$KELOLA_P${paths.indexOf(p)}" = 1 ]';
-  final gates = [for (final p in g.linePaths) gate(p)];
+  String p(int i) => '[ "\$KELOLA_P${paths.indexOf(g.linePaths[i]!)}" = 1 ]';
+  // Null: always (a database line, once its binary passed).
+  final gates = [
+    for (final (i, k) in g.lineKinds.indexed)
+      switch (k) {
+        WebGrantLineKind.configTest => cfg,
+        WebGrantLineKind.path => p(i),
+        WebGrantLineKind.configPath => '$cfg && ${p(i)}',
+        WebGrantLineKind.db => null,
+      },
+  ];
   final bin = g.configTestBinary;
-  final stop =
-      '${[
-        for (final (j, _) in paths.indexed) '[ "\$KELOLA_P$j" = 1 ]',
-        if (bin != null) cfg,
-      ].join(' || ')}'
-      ' || exit $webGrantNothingExit\n';
+  // Every line gated and none left: stop before any sudo call.
+  final either = <String>[
+    for (final (j, path) in paths.indexed)
+      for (final (i, k) in g.lineKinds.indexed)
+        if (g.linePaths[i] == path)
+          k == WebGrantLineKind.path
+              ? '[ "\$KELOLA_P$j" = 1 ]'
+              : '{ $cfg && [ "\$KELOLA_P$j" = 1 ]; }',
+  ];
+  final stop = gates.contains(null)
+      ? ''
+      : '${[
+          ...either.toSet(),
+          if (bin != null) cfg,
+        ].join(' || ')}'
+        ' || exit $webGrantNothingExit\n';
   final config = bin == null
       ? ''
       : _configTrustShell(
@@ -1368,9 +1511,15 @@ kelola_httpd() {
 }
 ''';
 
-List<String> _distinctPaths(List<String?> linePaths) {
+/// The cert and log paths the lines name, each once, in order. A database
+/// line names none, whatever [linePaths] holds for it.
+List<String> _distinctPaths(
+  List<String?> linePaths,
+  List<WebGrantLineKind> kinds,
+) {
   final out = <String>[];
-  for (final p in linePaths) {
+  for (final (i, p) in linePaths.indexed) {
+    if (kinds[i] == WebGrantLineKind.db) continue;
     if (p != null && !out.contains(p)) out.add(p);
   }
   return out;
@@ -1868,22 +2017,36 @@ String webUnitRefusalCopy(WebUnitRefusal r) {
   return '${p.lead}${p.path}${p.tail}';
 }
 
-/// The config test rules (`<bin> -t`, `-T`, `-S`) that a `sudo -n -l`
-/// listing ([listed], from [parseSudoListing]) grants for [id]'s binaries in
-/// [webGrantSystemDirs]. Lines granted before PR #3 stay on hosts; the web
-/// lens checks them against today's config.
+/// The config test rules (`<bin> -t`, `-T`, `-S`, Apache's `-M`; PHP-FPM's
+/// `-t`) that a `sudo -n -l` listing ([listed], from [parseSudoListing])
+/// grants for [id]'s binaries in [webGrantSystemDirs]. Lines granted before
+/// PR #3 stay on hosts; the web lens checks them against today's config.
 List<String> webListedConfigTestLines({
   required List<String> listed,
   required ServiceId id,
 }) {
   final names = webConfigTestBinaryNames(id);
+  final flags = switch (id) {
+    ServiceId.nginx => const ['-t', '-T', '-S'],
+    ServiceId.apache => const ['-t', '-T', '-S', '-M'],
+    ServiceId.phpFpm => const ['-t'],
+    _ => const <String>[],
+  };
+  bool binOk(String bin) {
+    if (id != ServiceId.phpFpm) {
+      return names.any((n) => isGrantableWebBinary(bin, n));
+    }
+    final name = bin.substring(bin.lastIndexOf('/') + 1);
+    return isPhpFpmBinaryName(name) && isGrantableWebBinary(bin, name);
+  }
+
   final out = <String>[];
   for (final raw in listed) {
     final rule = normalizeSudoRule(raw).trim();
     final parts = rule.split(' ');
     if (parts.length != 2) continue;
-    if (!const ['-t', '-T', '-S'].contains(parts[1])) continue;
-    if (!names.any((n) => isGrantableWebBinary(parts[0], n))) continue;
+    if (!flags.contains(parts[1])) continue;
+    if (!binOk(parts[0])) continue;
     if (!out.contains(rule)) out.add(rule);
   }
   return out;

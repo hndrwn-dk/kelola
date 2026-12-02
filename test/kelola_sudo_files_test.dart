@@ -5,9 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/facts/enums.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/sudo/kelola_sudo_files.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
+import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/sudoers_install_script.dart';
 import 'package:kelola/domain/sudo/web_sudoers_grant.dart';
 
@@ -26,6 +29,14 @@ const _facts = HostFacts(
 );
 
 const _p = 'hendr ALL=(root) NOPASSWD: ';
+const _pg = 'hendr ALL=(postgres) NOPASSWD: ';
+
+/// The M53 database lines, as `kelola-web` holds them.
+String _mysqlRule(String client) =>
+    sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, client));
+final _psqlRule = sudoersEscapeArgs(
+  dbClientArgv(DbEngine.postgres, '/usr/bin/psql'),
+);
 
 Map<String, String> _captures() {
   final raw =
@@ -161,6 +172,19 @@ void main() {
       '/usr/sbin/apachectl -S': 'Print the Apache vhosts',
       '/usr/bin/openssl x509 -noout -enddate -subject -ext subjectAltName -in /etc/ssl/a.pem':
           'Read certificate /etc/ssl/a.pem',
+      // M53 lens lines.
+      '/usr/sbin/php-fpm8.3 -t': 'Test the PHP-FPM config',
+      '/usr/sbin/php-fpm -t': 'Test the PHP-FPM config',
+      '/usr/sbin/php-fpm83 -t': 'Test the PHP-FPM config',
+      '/usr/sbin/apachectl -M': 'List the Apache modules',
+      '/usr/sbin/apache2ctl -M': 'List the Apache modules',
+      '/usr/sbin/httpd -M': 'List the Apache modules',
+      '/usr/bin/tail -n 200 /var/log/php8.3-fpm.log':
+          'Read the last 200 lines of /var/log/php8.3-fpm.log',
+      _mysqlRule('/usr/bin/mariadb'): 'Read MariaDB status (metadata only)',
+      _mysqlRule('/usr/bin/mysql'):
+          'Read MySQL or MariaDB status (metadata only)',
+      _psqlRule: 'Read PostgreSQL status as postgres (metadata only)',
       // No arguments in a rule means any arguments.
       '/opt/backup/run.sh':
           'Run /opt/backup/run.sh with any arguments as root',
@@ -178,11 +202,104 @@ void main() {
       'ALL': 'Run any command as root',
     };
     cases.forEach((cmd, words) {
-      test(words, () {
+      test('$words: ${cmd.length > 60 ? cmd.substring(0, 60) : cmd}', () {
         expect(describeKelolaSudoRule(cmd), words);
-        // A full file line reads the same as its command.
-        expect(describeKelolaSudoRule('$_p$cmd'), words);
+        // A full file line reads the same as its command (psql runs as
+        // postgres, so its line says so).
+        final pre = cmd.startsWith('/usr/bin/psql ') ? _pg : _p;
+        expect(describeKelolaSudoRule('$pre$cmd'), words);
+        // Each is a Kelola rule, also as sudo -n -l lists it.
+        if (cmd.startsWith('/usr/')) {
+          expect(isKelolaSudoCommand(cmd), isTrue, reason: cmd);
+        }
       });
+    });
+
+    test('database rules: only the exact lens argv, and psql only as postgres', () {
+      // The same command as a listing prints it, escapes removed.
+      for (final cmd in [
+        _mysqlRule('/usr/bin/mariadb'),
+        _mysqlRule('/usr/bin/mysql'),
+        _psqlRule,
+      ]) {
+        final plain = sudoersUnescapeArgs(cmd);
+        expect(isKelolaSudoCommand(plain), isTrue, reason: plain);
+        expect(describeKelolaSudoRule(plain), describeKelolaSudoRule(cmd));
+      }
+      for (final other in [
+        '/usr/bin/mysql -e DROP DATABASE x',
+        '/usr/bin/mysql',
+        '/usr/bin/mariadb --force -B -e SELECT 1',
+        r'/usr/bin/psql -c DROP\ DATABASE\ x',
+        '/usr/local/bin/mysql ${_mysqlRule('/usr/bin/mysql').substring(15)}',
+        '${_mysqlRule('/usr/bin/mysql')} x',
+      ]) {
+        expect(isKelolaSudoCommand(other), isFalse, reason: other);
+        expect(describeKelolaSudoRule(other), isNot(contains('metadata only')),
+            reason: other);
+      }
+      // psql run as root (not a line Kelola writes) is not called "as
+      // postgres".
+      expect(
+        describeKelolaSudoRule('$_p$_psqlRule'),
+        isNot(contains('as postgres')),
+      );
+      // MariaDB SQL through psql, or psql SQL through mysql: neither.
+      expect(
+        describeKelolaSudoRule(
+          '/usr/bin/psql ${_mysqlRule('/usr/bin/mysql').substring(15)}',
+        ),
+        isNot(contains('metadata only')),
+      );
+    });
+
+    test('a long rule is shown cut to 80 characters; short ones whole', () {
+      final line = '$_pg$_psqlRule';
+      final short = kelolaSudoRuleShortCommand(line);
+      expect(short, '${_psqlRule.substring(0, 80)}…');
+      expect(kelolaSudoRuleCommand(line), _psqlRule);
+      expect(
+        kelolaSudoRuleShortCommand('$_p/usr/sbin/nginx -t'),
+        '/usr/sbin/nginx -t',
+      );
+    });
+
+    test('real sudo 1.9.15 listing of every M53 lens line reads back', () {
+      // `sudo -l` (classic 1.9.15p5, WSL Ubuntu) of the generated
+      // kelola-web lines; captured for `nobody` with runas `daemon`, names
+      // swapped after. It prints `\,` `\:` `\=` in the SQL.
+      final listing = File(
+        'test/fixtures/sudoers/sudo_list_m53_lens.txt',
+      ).readAsStringSync();
+      expect(listing, contains(r"'epoch'\,now()"));
+      final c = parseSudoListingCommands(listing);
+      expect(c, hasLength(13));
+      expect(c.where(isKelolaSudoCommand), hasLength(13));
+      expect(c.map(describeKelolaSudoRule).skip(5), [
+        'Test the Apache config',
+        'Print the Apache vhosts',
+        'List the Apache modules',
+        'Test the PHP-FPM config',
+        'Read the last 200 lines of /var/log/php8.3-fpm.log',
+        'Read MariaDB status (metadata only)',
+        'Read MySQL or MariaDB status (metadata only)',
+        'Read PostgreSQL status as postgres (metadata only)',
+      ]);
+    });
+
+    test('a listing with a postgres runas keeps the command', () {
+      expect(
+        parseSudoListingCommands(
+          'User hendr may run the following commands on h:\n'
+          '    (postgres) NOPASSWD: /usr/bin/psql -X -A\n'
+          '    (root) NOPASSWD: /usr/sbin/nginx -t\n',
+        ),
+        ['/usr/bin/psql -X -A', '/usr/sbin/nginx -t'],
+      );
+      expect(
+        kelolaSudoRuleCommand('$_pg/usr/bin/psql -X -A'),
+        '/usr/bin/psql -X -A',
+      );
     });
 
     test('the command of a file line drops the login and tags', () {

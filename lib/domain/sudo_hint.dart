@@ -357,6 +357,45 @@ SudoHint _openRcReloadHint({String? service}) {
 
 SudoHint _webServicesHint({required String user, String? service}) {
   // [service] travels through the exception text; only known names are shown.
+  switch (service) {
+    case 'php-fpm':
+      return SudoHint(
+        body:
+            'This host\'s sudo asks for a password, so Kelola could not read '
+            'PHP-FPM. Kelola never prompts for a sudo password. Use Enable '
+            'Kelola sudo: the same one tap adds exact read-only lines for this '
+            'lens (config test, error log) to $kelolaWebSudoersPath, only when '
+            'the PHP-FPM config is root-owned.',
+        snippet:
+            '# path: $kelolaWebSudoersPath  mode: 0440\n'
+            '# Use "Enable Kelola sudo"; it adds the PHP-FPM lens lines.\n'
+            '# It writes exact lines only, never a wildcard, for example:\n'
+            '# $user ALL=(root) NOPASSWD: <php-fpm> -t\n'
+            '# $user ALL=(root) NOPASSWD: <tail> -n 200 <error log>\n',
+      );
+    case 'mariadb' || 'mysql' || 'postgres':
+      final (label, runAs, client) = switch (service) {
+        'mariadb' => ('MariaDB', 'root', '<mariadb>'),
+        'mysql' => ('MySQL', 'root', '<mysql>'),
+        _ => ('PostgreSQL', 'postgres', '<psql>'),
+      };
+      return SudoHint(
+        body:
+            'Kelola could not read $label as this login, and this host\'s '
+            'sudo asks for a password. Kelola never prompts for a sudo '
+            'password and never stores a database password. Use Enable Kelola '
+            'sudo: on classic sudo it adds one exact line to '
+            '$kelolaWebSudoersPath that runs the lens\'s fixed, metadata-only '
+            'query as $runAs, and nothing else. On sudo-rs no line is offered; '
+            'give this login its own database access instead.',
+        snippet:
+            '# path: $kelolaWebSudoersPath  mode: 0440\n'
+            '# Use "Enable Kelola sudo"; it adds the $label lens line.\n'
+            '# One exact line, the whole fixed query in the arguments:\n'
+            '# $user ALL=($runAs) NOPASSWD: $client <fixed metadata-only '
+            'query>\n',
+      );
+  }
   final (label, bin, dump) = switch (service) {
     'nginx' => ('nginx', '<nginx>', '-T'),
     'apache' => ('Apache', '<apachectl>', '-S'),
@@ -376,6 +415,7 @@ SudoHint _webServicesHint({required String user, String? service}) {
         '# It writes exact lines only, never a wildcard, for example:\n'
         '# $user ALL=(root) NOPASSWD: $bin -t\n'
         '# $user ALL=(root) NOPASSWD: $bin $dump\n'
+        '${service == 'apache' ? '# $user ALL=(root) NOPASSWD: $bin -M\n' : ''}'
         '# $user ALL=(root) NOPASSWD: <openssl> x509 -noout -enddate '
         '-subject -ext subjectAltName -in <one certificate path>\n'
         '# $user ALL=(root) NOPASSWD: <tail> -n 60 <error log>\n'

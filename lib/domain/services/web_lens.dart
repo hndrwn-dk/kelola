@@ -150,6 +150,7 @@ class WebLens {
     this.loginGroups,
     this.vhostCertsUnlinked = false,
     this.configTestViaSudo = false,
+    this.modPhp,
   });
 
   final ServiceId id;
@@ -162,6 +163,11 @@ class WebLens {
   /// it) and sudo did not refuse: a NOPASSWD rule allowed it. The lens then
   /// checks whether that rule is an outdated config-test grant.
   final bool configTestViaSudo;
+
+  /// M53: Apache on the host loads mod_php (`-M` lists a `php*_module`).
+  /// Null when the modules were not read (nginx, a container, or `-M`
+  /// failed with and without `sudo -n`). Feeds the LAMP label's memo.
+  final bool? modPhp;
   final List<String> configErrors;
   final List<WebVhost> vhosts;
   final Map<String, WebCert> certsByPath;

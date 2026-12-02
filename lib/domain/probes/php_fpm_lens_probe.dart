@@ -133,6 +133,9 @@ class PhpFpmLensProbe extends Probe<PhpFpmLens> {
       webOutShellFn,
       'B=${shellSingleQuote(bin)}',
       r'T=$(command -v tail 2>/dev/null); case "$T" in /*) ;; *) T=tail ;; esac',
+      // R3: the tail the log read runs, for its grant line.
+      'echo ---TOOLS---',
+      r'''case "$T" in /*) printf '|tail %s\n' "$T" ;; esac''',
       'echo ---ACTIVE---',
       ...webActiveStateLines(unit, facts),
       'echo ---CONFTEST---',

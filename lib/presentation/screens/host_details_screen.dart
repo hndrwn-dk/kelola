@@ -251,7 +251,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
               risk: RiskLevel.destructive,
               compact: true,
               name: describeKelolaSudoRule(l),
-              meta: kelolaSudoRuleCommand(l),
+              meta: kelolaSudoRuleShortCommand(l),
               onTap: canRemove ? () => _confirmRemove(f, l) : null,
             ),
           )
@@ -288,7 +288,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
               risk: RiskLevel.read,
               compact: true,
               name: describeKelolaSudoRule(cmd),
-              meta: cmd,
+              meta: kelolaSudoRuleShortCommand(cmd),
             ),
           )
           ..add(const SizedBox(height: 4));
