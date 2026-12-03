@@ -165,11 +165,12 @@ class PhpFpmLensProbe extends Probe<PhpFpmLens> {
       'echo ---PROCS---',
       // procps: pid, uptime, rss, args. BusyBox ps (Alpine) has no etimes
       // and may still exit 0 with no output, so empty output also falls
-      // back: pid, rss (`32m` past 9999 kB), args, under a header; uptime
+      // back: pid, rss (`32m` past 9999 kB), args (`-e`: every process, not
+      // just the session), under a header; uptime
       // unknown. The parser takes both shapes.
       r'if p=$(ps -eo pid=,etimes=,rss=,args= 2>/dev/null) && [ -n "$p" ]; then echo @read=ok',
       r'''  out "$(printf '%s\n' "$p" | awk '$4 == "php-fpm:" && ($5 == "master" || $5 == "pool")' | head -n 2000)"''',
-      r'elif p=$(ps -o pid,rss,args 2>/dev/null) && [ -n "$p" ]; then echo @read=ok',
+      r'elif p=$(ps -e -o pid,rss,args 2>/dev/null) && [ -n "$p" ]; then echo @read=ok',
       r'''  out "$(printf '%s\n' "$p" | awk 'NR > 1 && $3 == "php-fpm:" && ($4 == "master" || $4 == "pool")' | head -n 2000)"''',
       'else echo @read=fail; fi',
       'echo ---ERRLOG---',

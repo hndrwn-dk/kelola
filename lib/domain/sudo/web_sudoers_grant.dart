@@ -174,8 +174,9 @@ enum WebGrantLineKind {
 /// - PHP-FPM ([unit] picks the binary, as `PhpFpmLensProbe` does):
 ///   `<php-fpm> -t` and `<tail> -n 200 <error log>`; the tail line only
 ///   with the `-t` line, since both wait for the PHP-FPM config check.
-/// - MariaDB / MySQL: `<client> <dbClientArgv(sudo: true)>` as root; PostgreSQL:
-///   `ALL=(postgres) NOPASSWD: <psql> <dbClientArgv>`. The client is the one
+/// - MariaDB / MySQL: `<client> <dbClientArgv(sudo: true)>` as root;
+///   PostgreSQL: `ALL=(postgres) NOPASSWD: <psql> <dbClientArgv(sudo: true)>`.
+///   The client is the one
 ///   `DbLensProbe` runs ([dbLensClient]); the argv is escaped with
 ///   [sudoersEscapeArgs]. Only when [flavor] is [ClassicSudo] (Decision 2:
 ///   sudo-rs is not yet known to match an escaped argument with spaces).

@@ -153,7 +153,7 @@ void main() {
     test('ps falls back to the BusyBox columns, header dropped', () {
       final c = probe.command(_apt);
       final full = c.indexOf('ps -eo pid=,etimes=,rss=,args=');
-      final bb = c.indexOf('elif p=\$(ps -o pid,rss,args 2>/dev/null) && [ -n "\$p" ]');
+      final bb = c.indexOf('elif p=\$(ps -e -o pid,rss,args 2>/dev/null) && [ -n "\$p" ]');
       expect(bb, greaterThan(full));
       expect(bb, lessThan(c.indexOf('---ERRLOG---')));
       expect(c, contains(r'''awk 'NR > 1 && $3 == "php-fpm:" && ($4 == "master" || $4 == "pool")' '''));
