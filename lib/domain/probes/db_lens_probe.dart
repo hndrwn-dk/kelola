@@ -23,9 +23,16 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
   return safeWebBinary(binaries, names) ?? names.first;
 }
 
-/// The exact argv after `sudo -n` (MySQL) or `sudo -n -u postgres`
-/// (PostgreSQL). The plain leg runs the same argv; the sudo grant lines
-/// (Decision 2) are built from it, so it must stay byte-identical.
+/// The exact argv the lens runs. With [sudo] it is the argv after `sudo -n`
+/// (MySQL) or `sudo -n -u postgres` (PostgreSQL); the sudo grant lines
+/// (Decision 2) are built from that form, so it must stay byte-identical.
+/// Without [sudo] it is the plain leg's argv.
+///
+/// MySQL's sudo leg starts with `--no-defaults` (it must be the first
+/// option), so the client run as root reads no option files and uses only
+/// its built-in defaults. The plain leg keeps reading the login's own client
+/// config (`~/.my.cnf`). PostgreSQL's argv is the same for both legs (`-X`
+/// already skips `psqlrc`).
 ///
 /// MySQL: one `-e` holding every statement, each section preceded by its
 /// marker row `SELECT 'kelola:<section>' FROM information_schema.ENGINES
@@ -38,9 +45,14 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// PostgreSQL: a `-c` marker row before every statement's `-c`. No
 /// `ON_ERROR_STOP`, so one failing statement is a section error only. The
 /// connection string is one element with single spaces (sudoers-exact).
-List<String> dbClientArgv(DbEngine e, String client) => switch (e) {
+List<String> dbClientArgv(
+  DbEngine e,
+  String client, {
+  required bool sudo,
+}) => switch (e) {
   DbEngine.mysqlFamily => [
     client,
+    if (sudo) '--no-defaults',
     '--force',
     '-B',
     '--skip-raw',
@@ -142,12 +154,13 @@ class DbLensProbe extends Probe<DbLens> {
     if (inContainer) return 'echo @leg=container';
     final client = dbLensClient(id, binaries);
     final engine = _pg ? DbEngine.postgres : DbEngine.mysqlFamily;
-    final args = dbClientArgv(engine, client)
+    String args({required bool sudo}) => dbClientArgv(engine, client, sudo: sudo)
         .skip(1)
         .map(shellSingleQuote)
         .join(' ');
-    final run = '"\$C" $args';
-    final sudo = _pg ? 'sudo -n -u postgres $run' : 'sudo -n $run';
+    final run = '"\$C" ${args(sudo: false)}';
+    final asRoot = '"\$C" ${args(sudo: true)}';
+    final sudo = _pg ? 'sudo -n -u postgres $asRoot' : 'sudo -n $asRoot';
     return [
       webSbinPathLine,
       'export LC_ALL=C',

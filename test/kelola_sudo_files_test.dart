@@ -33,9 +33,9 @@ const _pg = 'hendr ALL=(postgres) NOPASSWD: ';
 
 /// The M53 database lines, as `kelola-web` holds them.
 String _mysqlRule(String client) =>
-    sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, client));
+    sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, client, sudo: true));
 final _psqlRule = sudoersEscapeArgs(
-  dbClientArgv(DbEngine.postgres, '/usr/bin/psql'),
+  dbClientArgv(DbEngine.postgres, '/usr/bin/psql', sudo: true),
 );
 
 Map<String, String> _captures() {
@@ -271,7 +271,8 @@ void main() {
     test('real sudo 1.9.15 listing of every M53 lens line reads back', () {
       // `sudo -l` (classic 1.9.15p5, WSL Ubuntu) of the generated
       // kelola-web lines; captured for `nobody` with runas `daemon`, names
-      // swapped after. It prints `\,` `\:` `\=` in the SQL.
+      // swapped after. It prints `\,` `\:` `\=` in the SQL. The MySQL
+      // lines' `--no-defaults` was added by hand after the capture.
       final listing = File(
         'test/fixtures/sudoers/sudo_list_m53_lens.txt',
       ).readAsStringSync();

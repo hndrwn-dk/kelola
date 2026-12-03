@@ -103,7 +103,7 @@ String? _ruleRunAs(String line) {
     _ => null,
   };
   if (engine == null) return null;
-  if (dbClientArgv(engine, bin).join(' ') != plain) return null;
+  if (dbClientArgv(engine, bin, sudo: true).join(' ') != plain) return null;
   return (engine: engine, name: name);
 }
 

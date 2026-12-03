@@ -654,7 +654,7 @@ void main() {
         expect(grant.grant.id, ServiceId.mariadb);
         expect(grant.grant.lines, [
           'hendra ALL=(root) NOPASSWD: '
-              '${sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb'))}',
+              '${sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true))}',
         ]);
         // Read again with sudo once the line is in.
         expect(pool.dbCommands.last, contains('sudo -n'));

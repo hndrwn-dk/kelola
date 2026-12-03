@@ -4227,9 +4227,9 @@ cp "\$src" "\$dst"''');
     const classic = ClassicSudo(1, 9, 15);
     const fpmBins = {'php-fpm8.3': '/usr/sbin/php-fpm8.3'};
     String mysqlCmd(String client) =>
-        sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, client));
+        sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, client, sudo: true));
     final psqlCmd = sudoersEscapeArgs(
-      dbClientArgv(DbEngine.postgres, '/usr/bin/psql'),
+      dbClientArgv(DbEngine.postgres, '/usr/bin/psql', sudo: true),
     );
 
     test('PHP-FPM: the paired binary -t and the error log tail', () {
@@ -4376,7 +4376,7 @@ cp "\$src" "\$dst"''');
       // The exact argv the lens runs under sudo -n.
       expect(
         sudoersUnescapeArgs(kelolaSudoRuleCommand(g.lines.single)),
-        dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mysql').join(' '),
+        dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mysql', sudo: true).join(' '),
       );
     });
 

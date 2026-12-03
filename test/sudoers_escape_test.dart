@@ -82,7 +82,7 @@ void main() {
       (DbEngine.mysqlFamily, '/usr/bin/mariadb'),
       (DbEngine.postgres, '/usr/bin/psql'),
     ]) {
-      final argv = dbClientArgv(engine, client);
+      final argv = dbClientArgv(engine, client, sudo: true);
       final line = sudoersEscapeArgs(argv);
       expect(sudoersUnescapeArgs(line), argv.join(' '));
       expect(line, isNot(contains('  ')));

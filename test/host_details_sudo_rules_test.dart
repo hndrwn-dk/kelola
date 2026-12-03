@@ -224,7 +224,7 @@ void main() {
 
   group('E1, E3: a long database rule', () {
     final psql = sudoersEscapeArgs(
-      dbClientArgv(DbEngine.postgres, '/usr/bin/psql'),
+      dbClientArgv(DbEngine.postgres, '/usr/bin/psql', sudo: true),
     );
     final pgLine = 'hendra ALL=(postgres) NOPASSWD: $psql';
     final rootLine = '$_p$psql';
@@ -243,7 +243,7 @@ void main() {
       expect(psql.length, greaterThan(120));
       expect(kelolaSudoRuleConfirmToken(pgLine), 'psql');
       final my = sudoersEscapeArgs(
-        dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb'),
+        dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true),
       );
       expect(kelolaSudoRuleConfirmToken('$_p$my'), 'mariadb');
       expect(

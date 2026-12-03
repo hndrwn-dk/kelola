@@ -174,7 +174,7 @@ enum WebGrantLineKind {
 /// - PHP-FPM ([unit] picks the binary, as `PhpFpmLensProbe` does):
 ///   `<php-fpm> -t` and `<tail> -n 200 <error log>`; the tail line only
 ///   with the `-t` line, since both wait for the PHP-FPM config check.
-/// - MariaDB / MySQL: `<client> <dbClientArgv>` as root; PostgreSQL:
+/// - MariaDB / MySQL: `<client> <dbClientArgv(sudo: true)>` as root; PostgreSQL:
 ///   `ALL=(postgres) NOPASSWD: <psql> <dbClientArgv>`. The client is the one
 ///   `DbLensProbe` runs ([dbLensClient]); the argv is escaped with
 ///   [sudoersEscapeArgs]. Only when [flavor] is [ClassicSudo] (Decision 2:
@@ -312,7 +312,9 @@ List<_Entry> _webGrantEntries({
       }
       final String cmd;
       try {
-        cmd = sudoersEscapeArgs(dbClientArgv(dbEngineFor(id), client));
+        cmd = sudoersEscapeArgs(
+          dbClientArgv(dbEngineFor(id), client, sudo: true),
+        );
       } on ArgumentError {
         // A SQL constant sudoers cannot hold exactly: no line at all.
         return const [];

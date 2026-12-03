@@ -5,6 +5,7 @@ library;
 /// flags (`dbClientArgv`). Anything else starting with `--` could be an
 /// option smuggled in through a SQL constant.
 const sudoersFixedLongFlags = {
+  '--no-defaults',
   '--force',
   '--skip-raw',
   '--column-names',

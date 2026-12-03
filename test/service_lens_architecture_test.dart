@@ -909,13 +909,18 @@ void main() {
     });
 
     test('the client argv carries exactly the pinned SQL', () {
-      final my = dbClientArgv(DbEngine.mysqlFamily, 'mariadb');
-      final e = my[my.indexOf('-e') + 1];
-      for (final s in mysql) {
-        expect(e, contains(s));
+      for (final sudo in [false, true]) {
+        final my = dbClientArgv(DbEngine.mysqlFamily, 'mariadb', sudo: sudo);
+        final e = my[my.indexOf('-e') + 1];
+        for (final s in mysql) {
+          expect(e, contains(s));
+        }
+        expect(my.last, e);
+        // The sudo leg reads no option files; the plain leg keeps them.
+        expect(my.contains('--no-defaults'), sudo);
+        if (sudo) expect(my[1], '--no-defaults');
       }
-      expect(my.last, e);
-      final pgArgv = dbClientArgv(DbEngine.postgres, 'psql');
+      final pgArgv = dbClientArgv(DbEngine.postgres, 'psql', sudo: true);
       final cs = [
         for (var i = 0; i < pgArgv.length - 1; i++)
           if (pgArgv[i] == '-c') pgArgv[i + 1],

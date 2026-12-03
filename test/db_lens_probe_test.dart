@@ -94,8 +94,10 @@ void main() {
       }
       for (final e in DbEngine.values) {
         for (final client in ['mysql', '/usr/bin/psql']) {
-          for (final a in dbClientArgv(e, client)) {
-            expect(bad.hasMatch(a), isFalse, reason: '$e: $a');
+          for (final sudo in [false, true]) {
+            for (final a in dbClientArgv(e, client, sudo: sudo)) {
+              expect(bad.hasMatch(a), isFalse, reason: '$e: $a');
+            }
           }
         }
       }
@@ -137,7 +139,11 @@ void main() {
 
   group('dbClientArgv', () {
     test('MySQL: one -e, a marker row per section, joined by "; "', () {
-      final argv = dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb');
+      final argv = dbClientArgv(
+        DbEngine.mysqlFamily,
+        '/usr/bin/mariadb',
+        sudo: false,
+      );
       expect(argv.take(8), [
         '/usr/bin/mariadb',
         '--force',
@@ -180,6 +186,30 @@ void main() {
       }
     });
 
+    test('MySQL sudo leg: --no-defaults first, so root reads no option '
+        'files; the plain leg keeps the login config', () {
+      for (final client in ['/usr/bin/mariadb', '/usr/bin/mysql', 'mysql']) {
+        final plain =
+            dbClientArgv(DbEngine.mysqlFamily, client, sudo: false);
+        final root = dbClientArgv(DbEngine.mysqlFamily, client, sudo: true);
+        expect(root.take(2), [client, '--no-defaults'], reason: client);
+        expect(root.where((a) => a == '--no-defaults'), hasLength(1));
+        expect(plain, isNot(contains('--no-defaults')), reason: client);
+        expect(root, [plain.first, '--no-defaults', ...plain.skip(1)]);
+      }
+    });
+
+    test('PostgreSQL: the same argv on both legs', () {
+      expect(
+        dbClientArgv(DbEngine.postgres, 'psql', sudo: true),
+        dbClientArgv(DbEngine.postgres, 'psql', sudo: false),
+      );
+      expect(
+        dbClientArgv(DbEngine.postgres, 'psql', sudo: true),
+        isNot(contains('--no-defaults')),
+      );
+    });
+
     test('MySQL markers read a table, so they clear stale diagnostics', () {
       expect(
         mysqlMarkerSql('slave'),
@@ -205,7 +235,7 @@ void main() {
     });
 
     test('PostgreSQL: a marker -c before every statement', () {
-      final argv = dbClientArgv(DbEngine.postgres, 'psql');
+      final argv = dbClientArgv(DbEngine.postgres, 'psql', sudo: false);
       expect(argv.take(7), [
         'psql',
         '-X',
@@ -286,12 +316,15 @@ void main() {
 
     test('the exact argv, single-quoted, on both legs', () {
       final c = cmd(ServiceId.mariadb, binaries: _mariadbBins);
-      final args = dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb')
-          .skip(1)
-          .map(shellSingleQuote)
-          .join(' ');
-      expect(c, contains('"\$C" $args'));
-      expect(c, contains('sudo -n "\$C" $args'));
+      String args({required bool sudo}) =>
+          dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: sudo)
+              .skip(1)
+              .map(shellSingleQuote)
+              .join(' ');
+      expect(c, contains('o=\$("\$C" ${args(sudo: false)} 2>'));
+      expect(c, contains('sudo -n "\$C" ${args(sudo: true)}'));
+      expect(args(sudo: true), startsWith("'--no-defaults' "));
+      expect(c, isNot(contains('sudo -n "\$C" ${args(sudo: false)}')));
       expect(c, contains("C='/usr/bin/mariadb'"));
     });
 
@@ -356,7 +389,7 @@ FAKE_ROOT=1 exec "$@"
 ''');
         for (final client in ['mysql', 'psql']) {
           exe(client, r'''#!/bin/sh
-printf '%s\n' "$@" > "$D/argv"
+printf '%s\n' "$@" > "$D/argv${FAKE_ROOT:+.root}"
 if [ "$CLIENT_MODE" = ok ] || { [ "$CLIENT_MODE" = rootonly ] && [ -n "$FAKE_ROOT" ]; }; then
   printf 'kelola:version\n10.11.6-MariaDB\n'; exit 0
 fi
@@ -403,22 +436,40 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         expect(l.version, '10.11.6-MariaDB');
         expect(
           File('${dir.path}/argv').readAsLinesSync(),
-          dbClientArgv(DbEngine.mysqlFamily, 'mysql').skip(1).toList(),
+          dbClientArgv(DbEngine.mysqlFamily, 'mysql', sudo: false)
+              .skip(1)
+              .toList(),
         );
       });
 
-      test('root only: sudo', () async {
+      test('root only: sudo, --no-defaults on the sudo leg only', () async {
         final l = await run(ServiceId.mysql, client: 'rootonly');
         expect(l.leg, DbAccess.sudo);
         expect(l.version, '10.11.6-MariaDB');
+        final plain = File('${dir.path}/argv').readAsLinesSync();
+        final root = File('${dir.path}/argv.root').readAsLinesSync();
+        expect(
+          plain,
+          dbClientArgv(DbEngine.mysqlFamily, 'mysql', sudo: false)
+              .skip(1)
+              .toList(),
+        );
+        expect(plain, isNot(contains('--no-defaults')));
+        expect(
+          root,
+          dbClientArgv(DbEngine.mysqlFamily, 'mysql', sudo: true)
+              .skip(1)
+              .toList(),
+        );
+        expect(root.first, '--no-defaults');
       });
 
       test('postgres root only: sudo -u postgres, exact argv', () async {
         final l = await run(ServiceId.postgres, client: 'rootonly');
         expect(l.leg, DbAccess.sudo);
         expect(
-          File('${dir.path}/argv').readAsLinesSync(),
-          dbClientArgv(DbEngine.postgres, 'psql').skip(1).toList(),
+          File('${dir.path}/argv.root').readAsLinesSync(),
+          dbClientArgv(DbEngine.postgres, 'psql', sudo: true).skip(1).toList(),
         );
       });
 

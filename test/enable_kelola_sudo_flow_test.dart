@@ -87,7 +87,7 @@ HostFacts _facts() => const HostFacts(
 
 /// The MariaDB lens line, exactly as the DB lens runs it (Decision 2).
 final _mariadbLine =
-    '$_p${sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb'))}';
+    '$_p${sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true))}';
 
 void main() {
   test('enable sudo flow has no group picker; always applies default set', () {
