@@ -2289,14 +2289,28 @@ cp "\$src" "\$dst"''');
         configFiles: configFiles,
       )!;
 
-      bool configLine(String l) =>
-          l.endsWith(' -t') || l.endsWith(' -T') || l.endsWith(' -S');
+      /// The grant's config test lines ([WebGrantLineKind.configTest]):
+      /// `-t`, `-T` / `-S`, and Apache's `-M`. The config gate keeps or
+      /// drops them together.
+      List<String> configLines(WebSudoersGrant g) => [
+        for (final (i, l) in g.lines.indexed)
+          if (g.lineKinds[i] == WebGrantLineKind.configTest) l,
+      ];
+
+      /// The lines a config refusal leaves in place.
+      List<String> nonConfigLines(WebSudoersGrant g) => [
+        for (final (i, l) in g.lines.indexed)
+          if (g.lineKinds[i] != WebGrantLineKind.configTest) l,
+      ];
+
+      /// `-t` and `-T` (nginx); `-t`, `-S` and `-M` (Apache).
+      int configLineCount(ServiceId id) => id == ServiceId.apache ? 3 : 2;
 
       void expectKept(ProcessResult r, WebSudoersGrant g) {
         expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
         expect(r.stdout, isNot(contains(webGrantConfigMarker)));
         expect(target.readAsLinesSync().skip(1), g.lines);
-        expect(g.lines.where(configLine), hasLength(2));
+        expect(configLines(g), hasLength(configLineCount(g.id)));
         final res = WebSudoersGrantProbe(
           g,
         ).parse(r.stdout as String, r.stderr as String, r.exitCode);
@@ -2312,10 +2326,7 @@ cp "\$src" "\$dst"''');
         expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
         expect(r.stdout, contains(webGrantOkMarker));
         // Only the config test lines are left out; the cert line stays.
-        final kept = [
-          for (final l in g.lines)
-            if (!configLine(l)) l,
-        ];
+        final kept = nonConfigLines(g);
         expect(kept, isNotEmpty);
         expect(target.readAsLinesSync().skip(1), kept);
         final res = WebSudoersGrantProbe(
@@ -2497,10 +2508,7 @@ cp "\$src" "\$dst"''');
           final res = WebSudoersGrantProbe(g).parse(r.stdout as String, '', 0);
           expect(res.config?.reason, WebConfigRefusalReason.loop);
           expect(res.config?.path, startsWith('${t.conf.path}/sites-enabled/'));
-          expect(target.readAsLinesSync().skip(1), [
-            for (final l in g.lines)
-              if (!configLine(l)) l,
-          ]);
+          expect(target.readAsLinesSync().skip(1), nonConfigLines(g));
         });
 
         test('$shell: reaching the entry cap drops them', () async {
@@ -2560,7 +2568,7 @@ cp "\$src" "\$dst"''');
           final t = nginxTree();
           Process.runSync('chmod', ['775', '${t.conf.path}/sites-enabled']);
           final g = grant(ServiceId.nginx);
-          expect(g.lines.every(configLine), isTrue);
+          expect(configLines(g), g.lines);
           final r = await run(scriptFor(g, t.stub), shell);
           expect(r.exitCode, webGrantNothingExit, reason: '${r.stdout}${r.stderr}');
           expect(r.stdout, isNot(contains(webGrantOkMarker)));
@@ -3333,8 +3341,8 @@ cp "\$src" "\$dst"''');
                   : {'nginx': bin},
             )!;
             // Only the config test lines: a refusal leaves nothing to add.
-            expect(g.lines.where(configLine), hasLength(2));
-            expect(g.lines, hasLength(2));
+            expect(configLines(g), hasLength(configLineCount(id)));
+            expect(g.lines, hasLength(configLineCount(id)));
             // Production locations and owners: no prefix, no stub.
             final sw = Stopwatch()..start();
             if (target.existsSync()) target.deleteSync();
