@@ -85,9 +85,12 @@ HostFacts _facts() => const HostFacts(
   arch: 'x86_64',
 );
 
-/// The MariaDB lens line, exactly as the DB lens runs it (Decision 2).
-final _mariadbLine =
-    '$_p${sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true))}';
+/// The MariaDB lens lines, one per call, exactly as the DB lens runs them
+/// (Decision 2).
+final _mariadbLines = [
+  for (final a in dbClientCalls(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true))
+    '$_p${sudoersEscapeArgs(a)}',
+];
 
 void main() {
   test('enable sudo flow has no group picker; always applies default set', () {
@@ -124,7 +127,7 @@ void main() {
       webGrantSheetFooter,
     );
     expect(
-      lensGrantSheetFooter([_mariadbLine]),
+      lensGrantSheetFooter(_mariadbLines),
       'These rules let this login run the listed commands as root.',
     );
     expect(
@@ -132,7 +135,7 @@ void main() {
       'These rules let this login run the listed commands as postgres.',
     );
     expect(
-      lensGrantSheetFooter([_mariadbLine, pg]),
+      lensGrantSheetFooter([..._mariadbLines, pg]),
       'These rules let this login run the listed commands as root (the '
       'PostgreSQL line as postgres).',
     );
@@ -256,7 +259,7 @@ void main() {
             '# path: $kelolaWebSudoersPath  mode: 0440\n'
             '$_p/usr/sbin/nginx -t\n'
             '$_p/usr/sbin/nginx -T\n'
-            '$_mariadbLine\n'
+            '${_mariadbLines.join('\n')}\n'
             '$_p/usr/sbin/php-fpm8.3 -t',
           ),
           findsOneWidget,
@@ -307,7 +310,8 @@ void main() {
           '$_p/usr/sbin/nginx -t',
           '$_p/usr/sbin/nginx -T',
         ]);
-        expect(byId[ServiceId.mariadb], [_mariadbLine]);
+        expect(byId[ServiceId.mariadb], _mariadbLines);
+        expect(_mariadbLines, hasLength(3));
         // PHP-FPM is read again for its log, which the user then added.
         expect(byId[ServiceId.phpFpm], [
           '$_p/usr/sbin/php-fpm8.3 -t',

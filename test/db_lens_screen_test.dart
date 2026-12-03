@@ -24,6 +24,7 @@ import 'package:kelola/domain/probes/probe_scope.dart';
 import 'package:kelola/domain/probes/sudo_flavor_probe.dart';
 import 'package:kelola/domain/probes/sudoers_install_probe.dart';
 import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/db_lens_sql.dart';
 import 'package:kelola/domain/services/lens_memo.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
@@ -240,16 +241,17 @@ void main() {
       keyAlias: 'k',
     );
 
-    test('classic sudo: one exact line', () {
+    test('classic sudo: one exact line per client call', () {
       final lines = dbReadGrantFor(
         host: host,
         service: _mariadb,
         facts: _facts(),
         flavor: const ClassicSudo(1, 9, 15),
       );
-      expect(lines, hasLength(1));
-      expect(lines!.single, startsWith('hendra ALL=(root) NOPASSWD: '
-          '/usr/bin/mariadb '));
+      expect(lines, hasLength(mysqlLensCalls.length));
+      for (final l in lines!) {
+        expect(l, startsWith('hendra ALL=(root) NOPASSWD: /usr/bin/mariadb '));
+      }
     });
 
     test('PostgreSQL runs as postgres', () {
@@ -259,7 +261,10 @@ void main() {
         facts: _facts(),
         flavor: const ClassicSudo(1, 9, 15),
       );
-      expect(lines!.single, startsWith('hendra ALL=(postgres) NOPASSWD: '));
+      expect(lines, hasLength(postgresLensCalls.length));
+      for (final l in lines!) {
+        expect(l, startsWith('hendra ALL=(postgres) NOPASSWD: /usr/bin/psql '));
+      }
     });
 
     test('sudo-rs, unknown sudo, no facts, a container: nothing', () {
@@ -653,9 +658,14 @@ void main() {
         final grant = pool.probes.whereType<WebSudoersGrantProbe>().single;
         expect(grant.grant.id, ServiceId.mariadb);
         expect(grant.grant.lines, [
-          'hendra ALL=(root) NOPASSWD: '
-              '${sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true))}',
+          for (final a in dbClientCalls(
+            DbEngine.mysqlFamily,
+            '/usr/bin/mariadb',
+            sudo: true,
+          ))
+            'hendra ALL=(root) NOPASSWD: ${sudoersEscapeArgs(a)}',
         ]);
+        expect(grant.grant.lines, hasLength(3));
         // Read again with sudo once the line is in.
         expect(pool.dbCommands.last, contains('sudo -n'));
         await dispose(tester);

@@ -2,7 +2,7 @@
 library;
 
 /// The only `--` tokens an argv may hold: the database lens's fixed client
-/// flags (`dbClientArgv`). Anything else starting with `--` could be an
+/// flags (`dbClientCalls`). Anything else starting with `--` could be an
 /// option smuggled in through a SQL constant.
 const sudoersFixedLongFlags = {
   '--no-defaults',
@@ -12,6 +12,13 @@ const sudoersFixedLongFlags = {
   '--skip-vertical',
   '--connect-timeout=5',
 };
+
+/// Longest argument text, as [sudoersEscapeArgs] writes it (escapes
+/// counted), that one database lens line may hold. sudo-rs (the default on
+/// newer Ubuntu) refuses a command token over 1,024 bytes, client path
+/// included, with "token exceeds maximum length"; classic sudo 1.9.15p5
+/// takes lines several times longer. 900 leaves room for the client path.
+const sudoersArgsMax = 900;
 
 /// Sudoers wildcards and regex anchors (`* ? [ ]`, `^ $`), the negation and
 /// comment characters (`! #`), the quote that `""` and older listings use,

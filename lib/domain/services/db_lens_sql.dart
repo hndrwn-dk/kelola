@@ -33,9 +33,10 @@ const mysqlShowErrors = 'SHOW ERRORS';
 /// which the parser skips.
 const mysqlMarkerFrom = 'FROM information_schema.ENGINES LIMIT 1';
 
-/// MariaDB / MySQL, run in one `--force -B` call (headers on; columns are
-/// mapped by name). `replica` is MySQL 8.0.22+ / MariaDB 10.5.1+; `slave`
-/// is the fallback for older servers (MySQL 8.4 dropped it).
+/// MariaDB / MySQL, run as the `--force -B` calls of [mysqlLensCalls]
+/// (headers on; columns are mapped by name). `replica` is MySQL 8.0.22+ /
+/// MariaDB 10.5.1+; `slave` is the fallback for older servers (MySQL 8.4
+/// dropped it).
 ///
 /// Where an empty result is a real answer (sessions, replica, sizes), the
 /// statement is followed by [mysqlShowErrors] under the same section; an
@@ -80,9 +81,10 @@ const List<({String section, String sql})> mysqlLensStatements = [
   (section: 'sizes', sql: mysqlShowErrors),
 ];
 
-/// PostgreSQL, run as several `-c` flags of one `psql -X -A -t -q` call,
-/// without `ON_ERROR_STOP`: a statement an older server lacks becomes a
-/// section error, not a dead lens. Columns are positional (`-t`).
+/// PostgreSQL, run as `-c` flags of the `psql -X -A -t -q` calls of
+/// [postgresLensCalls], without `ON_ERROR_STOP`: a statement an older
+/// server lacks becomes a section error, not a dead lens. Columns are
+/// positional (`-t`).
 const List<({String section, String sql})> postgresLensStatements = [
   (section: 'version', sql: 'SHOW server_version'),
   (
@@ -133,4 +135,22 @@ const List<({String section, String sql})> postgresLensStatements = [
         'SELECT sum(blks_hit),sum(blks_read),sum(deadlocks) '
         'FROM pg_stat_database',
   ),
+];
+
+/// The client calls the MySQL lens makes, as the sections each one reads,
+/// in order. Each call is one exact-argv sudoers line, and a sudoers line
+/// must stay short (`sudoersArgsMax`), so the statements are split. The
+/// first call holds `version`: it alone decides the leg. A section's
+/// statements (its [mysqlShowErrors] included) stay in one call.
+const List<List<String>> mysqlLensCalls = [
+  ['version', 'status', 'vars'],
+  ['processlist', 'replica', 'slave'],
+  ['sizes'],
+];
+
+/// The client calls the PostgreSQL lens makes, as for [mysqlLensCalls].
+const List<List<String>> postgresLensCalls = [
+  ['version', 'start', 'conns'],
+  ['activity', 'replication'],
+  ['recovery', 'sizes', 'dbstat'],
 ];

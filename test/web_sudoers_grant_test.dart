@@ -10,6 +10,7 @@ import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/probes/sudoers_install_probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/db_lens_sql.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/sudo/kelola_sudo_files.dart';
@@ -4234,11 +4235,14 @@ cp "\$src" "\$dst"''');
   group('M53 lens lines: PHP-FPM, databases, Apache modules', () {
     const classic = ClassicSudo(1, 9, 15);
     const fpmBins = {'php-fpm8.3': '/usr/sbin/php-fpm8.3'};
-    String mysqlCmd(String client) =>
-        sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, client, sudo: true));
-    final psqlCmd = sudoersEscapeArgs(
-      dbClientArgv(DbEngine.postgres, '/usr/bin/psql', sudo: true),
-    );
+    List<String> mysqlCmd(String client) => [
+      for (final a in dbClientCalls(DbEngine.mysqlFamily, client, sudo: true))
+        sudoersEscapeArgs(a),
+    ];
+    final psqlCmd = [
+      for (final a in dbClientCalls(DbEngine.postgres, '/usr/bin/psql', sudo: true))
+        sudoersEscapeArgs(a),
+    ];
 
     test('PHP-FPM: the paired binary -t and the error log tail', () {
       final g = WebSudoersGrant.tryCreate(
@@ -4331,7 +4335,7 @@ cp "\$src" "\$dst"''');
       expect(script, contains('kelola_strict=1'));
     });
 
-    test('MariaDB / MySQL: one exact line for the probe\'s client', () {
+    test('MariaDB / MySQL: one exact line per call for the probe\'s client', () {
       // RF1: a MariaDB host that ships only `mysql`.
       expect(
         webGrantLines(
@@ -4340,7 +4344,7 @@ cp "\$src" "\$dst"''');
           binaries: const {'mysql': '/usr/bin/mysql'},
           flavor: classic,
         ),
-        ['$_prefix${mysqlCmd('/usr/bin/mysql')}'],
+        [for (final c in mysqlCmd('/usr/bin/mysql')) '$_prefix$c'],
       );
       // The probe prefers `mariadb`.
       expect(
@@ -4353,7 +4357,7 @@ cp "\$src" "\$dst"''');
           },
           flavor: classic,
         ),
-        ['$_prefix${mysqlCmd('/usr/bin/mariadb')}'],
+        [for (final c in mysqlCmd('/usr/bin/mariadb')) '$_prefix$c'],
       );
       expect(
         dbLensClient(ServiceId.mariadb, const {
@@ -4369,7 +4373,7 @@ cp "\$src" "\$dst"''');
           binaries: const {'mysql': '/usr/bin/mysql'},
           flavor: classic,
         ),
-        ['$_prefix${mysqlCmd('/usr/bin/mysql')}'],
+        [for (final c in mysqlCmd('/usr/bin/mysql')) '$_prefix$c'],
       );
       final g = WebSudoersGrant.tryCreate(
         user: 'hendr',
@@ -4377,14 +4381,22 @@ cp "\$src" "\$dst"''');
         binaries: const {'mysql': '/usr/bin/mysql'},
         flavor: classic,
       )!;
-      expect(g.lineKinds, [WebGrantLineKind.db]);
-      expect(g.linePaths, [null]);
+      expect(g.lines, hasLength(mysqlLensCalls.length));
+      expect(g.lineKinds, everyElement(WebGrantLineKind.db));
+      expect(g.linePaths, everyElement(isNull));
       expect(g.configTestBinary, isNull);
       expect(g.binaries, ['/usr/bin/mysql']);
-      // The exact argv the lens runs under sudo -n.
+      // The exact argv of each call the lens runs under sudo -n.
       expect(
-        sudoersUnescapeArgs(kelolaSudoRuleCommand(g.lines.single)),
-        dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mysql', sudo: true).join(' '),
+        [for (final l in g.lines) sudoersUnescapeArgs(kelolaSudoRuleCommand(l))],
+        [
+          for (final a in dbClientCalls(
+            DbEngine.mysqlFamily,
+            '/usr/bin/mysql',
+            sudo: true,
+          ))
+            a.join(' '),
+        ],
       );
     });
 
@@ -4417,15 +4429,20 @@ cp "\$src" "\$dst"''');
       }
     });
 
-    test('PostgreSQL: one exact line, run as postgres', () {
+    test('PostgreSQL: one exact line per call, run as postgres', () {
       final lines = webGrantLines(
         user: 'hendr',
         id: ServiceId.postgres,
         binaries: const {'psql': '/usr/bin/psql', 'postgres': '/usr/lib/x'},
         flavor: classic,
       );
-      expect(lines, ['hendr ALL=(postgres) NOPASSWD: $psqlCmd']);
-      expect(lines.single, isNot(contains('(root)')));
+      expect(lines, [
+        for (final c in psqlCmd) 'hendr ALL=(postgres) NOPASSWD: $c',
+      ]);
+      expect(lines, hasLength(postgresLensCalls.length));
+      for (final l in lines) {
+        expect(l, isNot(contains('(root)')));
+      }
     });
 
     test('no database line on sudo-rs, unknown sudo or no flavor', () {
@@ -4446,6 +4463,43 @@ cp "\$src" "\$dst"''');
           );
         }
       }
+    });
+
+    test('a database line over sudoersArgsMax is dropped', () {
+      final calls = [
+        ['/usr/bin/psql', '-c', 'SELECT 1'],
+        ['/usr/bin/psql', '-c', 'SELECT ${'x' * 40}'],
+        ['/usr/bin/psql', '-c', "SELECT 'a,b:c=d'"],
+      ];
+      String args(List<String> a) => sudoersEscapeArgs(a.sublist(1));
+      // Escapes count: the third call's text is 3 bytes longer escaped.
+      expect(args(calls[2]).length, "-c SELECT 'a,b:c=d'".length + 3);
+      expect(webDbGrantCommands(calls), [
+        for (final a in calls) sudoersEscapeArgs(a),
+      ]);
+      expect(
+        webDbGrantCommands(calls, max: args(calls[2]).length),
+        [sudoersEscapeArgs(calls[0]), sudoersEscapeArgs(calls[2])],
+      );
+      expect(
+        webDbGrantCommands(calls, max: args(calls[2]).length - 1),
+        [sudoersEscapeArgs(calls[0])],
+      );
+      expect(webDbGrantCommands(calls, max: 5), isEmpty);
+      // An argv sudoers cannot hold exactly: no line for any call.
+      expect(
+        webDbGrantCommands([
+          calls[0],
+          ['/usr/bin/psql', '-c', 'SELECT * FROM t'],
+        ]),
+        isEmpty,
+      );
+      // The real calls all fit.
+      for (final e in DbEngine.values) {
+        final real = dbClientCalls(e, '/usr/bin/psql', sudo: true);
+        expect(webDbGrantCommands(real), hasLength(real.length));
+      }
+      expect(sudoersArgsMax, 900);
     });
 
     test('a client outside a system directory gets no line', () {
@@ -4503,23 +4557,31 @@ cp "\$src" "\$dst"''');
       expect(script, isNot(contains('KELOLA_CFG')));
       expect(script, isNot(contains('kelola_cfg')));
       expect(script, isNot(contains('exit 6')));
-      // Always merged and confirmed once the binary passed.
-      expect(
-        script,
-        contains(
-          '\ngrep -qxF -- "\$LINE" "\$TMP" || '
-          "printf '%s\\n' \"\$LINE\" >> \"\$TMP\"\n",
-        ),
-      );
-      expect(
-        script,
-        contains(
-          "\nprintf '%s\\n' \"\$SUDO_PASS\" | sudo -S -p '' grep -qxF -- "
-          '"\$LINE" \'$kelolaWebSudoersPath\'\n',
-        ),
-      );
-      // Carried encoded.
-      expect(script, contains(base64Encode(utf8.encode(g.lines.single))));
+      // One walk of the client for all its lines.
+      expect('kelola_trust "'.allMatches(script), hasLength(1));
+      expect(g.lines, hasLength(postgresLensCalls.length));
+      for (final (i, l) in g.lines.indexed) {
+        final v = i == 0 ? 'LINE' : 'LINE$i';
+        // Always merged and confirmed once the binary passed.
+        expect(
+          script,
+          contains(
+            '\ngrep -qxF -- "\$$v" "\$TMP" || '
+            "printf '%s\\n' \"\$$v\" >> \"\$TMP\"\n",
+          ),
+          reason: v,
+        );
+        expect(
+          script,
+          contains(
+            "\nprintf '%s\\n' \"\$SUDO_PASS\" | sudo -S -p '' grep -qxF -- "
+            '"\$$v" \'$kelolaWebSudoersPath\'\n',
+          ),
+          reason: v,
+        );
+        // Carried encoded.
+        expect(script, contains(base64Encode(utf8.encode(l))));
+      }
     });
 
     test('Apache gains -M, gated like its config test', () {
@@ -4639,7 +4701,10 @@ cp "\$src" "\$dst"''');
             flavor: classic,
           ),
       ];
-      expect(lines, hasLength(5 + 3 + 2 + 3));
+      expect(
+        lines,
+        hasLength(5 + 3 + 2 + 2 * mysqlLensCalls.length + postgresLensCalls.length),
+      );
       final dir = await Directory.systemTemp.createTemp('kelola_visudo');
       addTearDown(() => dir.delete(recursive: true));
       final f = File('${dir.path}/kelola-web')

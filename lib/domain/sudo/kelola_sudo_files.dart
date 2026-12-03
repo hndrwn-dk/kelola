@@ -85,9 +85,13 @@ String? _ruleRunAs(String line) {
 }
 
 /// M53 Decision 2: which database lens line [command] is (file text with
-/// its sudoers escapes, or a listing's), or null. Only the exact argv
-/// `DbLensProbe` runs, for a client in [webGrantSystemDirs], counts.
-({DbEngine engine, String name})? _kelolaDbRule(String command) {
+/// its sudoers escapes, or a listing's), or null. Only the exact argv of
+/// one of the calls `DbLensProbe` runs ([dbClientCalls]), for a client in
+/// [webGrantSystemDirs], counts; [part] is that call's place (1-based) of
+/// [parts].
+({DbEngine engine, String name, int part, int parts})? _kelolaDbRule(
+  String command,
+) {
   final plain = sudoersUnescapeArgs(command.trim());
   final sp = plain.indexOf(' ');
   if (sp < 0) return null;
@@ -103,8 +107,13 @@ String? _ruleRunAs(String line) {
     _ => null,
   };
   if (engine == null) return null;
-  if (dbClientArgv(engine, bin, sudo: true).join(' ') != plain) return null;
-  return (engine: engine, name: name);
+  final calls = dbClientCalls(engine, bin, sudo: true);
+  for (final (i, argv) in calls.indexed) {
+    if (argv.join(' ') == plain) {
+      return (engine: engine, name: name, part: i + 1, parts: calls.length);
+    }
+  }
+  return null;
 }
 
 /// The NOPASSWD commands a `sudo -n -l` listing grants, from classic sudo or
@@ -183,17 +192,18 @@ String describeKelolaSudoRule(String lineOrCommand) {
   final db = _kelolaDbRule(raw);
   if (db != null) {
     final runAs = _ruleRunAs(lineOrCommand);
+    final part = ', part ${db.part} of ${db.parts}';
     if (db.engine == DbEngine.postgres && runAs == 'postgres') {
-      return 'Read PostgreSQL status as postgres (metadata only)';
+      return 'Read PostgreSQL status as postgres (metadata only)$part';
     }
     if (db.engine == DbEngine.postgres && runAs == null) {
-      return 'Read PostgreSQL status (metadata only)';
+      return 'Read PostgreSQL status (metadata only)$part';
     }
     if (db.engine == DbEngine.mysqlFamily && (runAs ?? 'root') == 'root') {
       // The SQL is the same for both; only `mariadb` names the server.
       return db.name == 'mariadb'
-          ? 'Read MariaDB status (metadata only)'
-          : 'Read MySQL or MariaDB status (metadata only)';
+          ? 'Read MariaDB status (metadata only)$part'
+          : 'Read MySQL or MariaDB status (metadata only)$part';
     }
   }
   final cmd = normalizeSudoRule(raw);

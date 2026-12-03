@@ -95,7 +95,7 @@ void main() {
       for (final e in DbEngine.values) {
         for (final client in ['mysql', '/usr/bin/psql']) {
           for (final sudo in [false, true]) {
-            for (final a in dbClientArgv(e, client, sudo: sudo)) {
+            for (final a in dbClientCalls(e, client, sudo: sudo).expand((c) => c)) {
               expect(bad.hasMatch(a), isFalse, reason: '$e: $a');
             }
           }
@@ -137,77 +137,119 @@ void main() {
     });
   });
 
-  group('dbClientArgv', () {
-    test('MySQL: one -e, a marker row per section, joined by "; "', () {
-      final argv = dbClientArgv(
-        DbEngine.mysqlFamily,
-        '/usr/bin/mariadb',
-        sudo: false,
-      );
-      expect(argv.take(8), [
-        '/usr/bin/mariadb',
-        '--force',
-        '-B',
-        '--skip-raw',
-        '--column-names',
-        '--skip-vertical',
-        '--connect-timeout=5',
-        '-e',
+  group('dbClientCalls', () {
+    List<String> mysqlHead(String client, {required bool sudo}) => [
+      client,
+      if (sudo) '--no-defaults',
+      '--force',
+      '-B',
+      '--skip-raw',
+      '--column-names',
+      '--skip-vertical',
+      '--connect-timeout=5',
+      '-e',
+    ];
+
+    String mysqlScript(List<String> sections) {
+      final parts = <String>[];
+      for (final section in sections) {
+        parts.add(mysqlMarkerSql(section));
+        parts.addAll([
+          for (final s in mysqlLensStatements)
+            if (s.section == section) s.sql,
+        ]);
+      }
+      return parts.join('; ');
+    }
+
+    test('calls cover every section once, in statement order, version '
+        'first', () {
+      for (final (calls, statements) in [
+        (mysqlLensCalls, mysqlLensStatements),
+        (postgresLensCalls, postgresLensStatements),
+      ]) {
+        expect(calls.length, inInclusiveRange(2, 4));
+        expect(calls.first.first, 'version');
+        final order = {for (final s in statements) s.section}.toList();
+        expect([for (final c in calls) ...c], order);
+      }
+      expect(mysqlLensCalls, [
+        ['version', 'status', 'vars'],
+        ['processlist', 'replica', 'slave'],
+        ['sizes'],
       ]);
-      expect(argv, hasLength(9));
-      String sql(String section) => mysqlLensStatements
-          .firstWhere((s) => s.section == section)
-          .sql;
-      expect(
-        argv.last,
-        [
-          mysqlMarkerSql('version'),
-          sql('version'),
-          mysqlMarkerSql('status'),
-          sql('status'),
-          mysqlMarkerSql('vars'),
-          sql('vars'),
-          mysqlMarkerSql('processlist'),
-          sql('processlist'),
-          'SHOW ERRORS',
-          mysqlMarkerSql('replica'),
-          'SHOW REPLICA STATUS',
-          'SHOW ERRORS',
-          mysqlMarkerSql('slave'),
-          'SHOW SLAVE STATUS',
-          'SHOW ERRORS',
-          mysqlMarkerSql('sizes'),
-          sql('sizes'),
-          'SHOW ERRORS',
-        ].join('; '),
-      );
+      expect(postgresLensCalls, [
+        ['version', 'start', 'conns'],
+        ['activity', 'replication'],
+        ['recovery', 'sizes', 'dbstat'],
+      ]);
+    });
+
+    test('MySQL: one -e per call, a marker row per section, its SHOW ERRORS '
+        'in the same call', () {
+      for (final sudo in [false, true]) {
+        final calls = dbClientCalls(
+          DbEngine.mysqlFamily,
+          '/usr/bin/mariadb',
+          sudo: sudo,
+        );
+        expect(calls, hasLength(mysqlLensCalls.length));
+        for (var i = 0; i < calls.length; i++) {
+          expect(calls[i], [
+            ...mysqlHead('/usr/bin/mariadb', sudo: sudo),
+            mysqlScript(mysqlLensCalls[i]),
+          ]);
+        }
+      }
+      final calls =
+          dbClientCalls(DbEngine.mysqlFamily, 'mysql', sudo: false);
+      expect(calls[0].last, [
+        mysqlMarkerSql('version'),
+        'SELECT VERSION()',
+        mysqlMarkerSql('status'),
+        mysqlLensStatements[1].sql,
+        mysqlMarkerSql('vars'),
+        mysqlLensStatements[2].sql,
+      ].join('; '));
+      expect(calls[1].last, endsWith(
+        "${mysqlMarkerSql('slave')}; SHOW SLAVE STATUS; SHOW ERRORS",
+      ));
+      expect(calls[2].last, startsWith(mysqlMarkerSql('sizes')));
+      expect(calls[2].last, endsWith('; SHOW ERRORS'));
       for (final s in {for (final e in mysqlLensStatements) e.section}) {
-        expect("SELECT 'kelola:$s'".allMatches(argv.last), hasLength(1));
+        expect(
+          [for (final c in calls) "SELECT 'kelola:$s'".allMatches(c.last).length]
+              .fold<int>(0, (a, b) => a + b),
+          1,
+          reason: s,
+        );
       }
     });
 
-    test('MySQL sudo leg: --no-defaults first, so root reads no option '
-        'files; the plain leg keeps the login config', () {
+    test('MySQL sudo leg: --no-defaults first in every call, so root reads '
+        'no option files; the plain leg keeps the login config', () {
       for (final client in ['/usr/bin/mariadb', '/usr/bin/mysql', 'mysql']) {
         final plain =
-            dbClientArgv(DbEngine.mysqlFamily, client, sudo: false);
-        final root = dbClientArgv(DbEngine.mysqlFamily, client, sudo: true);
-        expect(root.take(2), [client, '--no-defaults'], reason: client);
-        expect(root.where((a) => a == '--no-defaults'), hasLength(1));
-        expect(plain, isNot(contains('--no-defaults')), reason: client);
-        expect(root, [plain.first, '--no-defaults', ...plain.skip(1)]);
+            dbClientCalls(DbEngine.mysqlFamily, client, sudo: false);
+        final root = dbClientCalls(DbEngine.mysqlFamily, client, sudo: true);
+        expect(root, hasLength(plain.length));
+        for (var i = 0; i < root.length; i++) {
+          expect(root[i].take(2), [client, '--no-defaults'], reason: client);
+          expect(root[i].where((a) => a == '--no-defaults'), hasLength(1));
+          expect(plain[i], isNot(contains('--no-defaults')), reason: client);
+          expect(root[i], [plain[i].first, '--no-defaults', ...plain[i].skip(1)]);
+        }
       }
     });
 
-    test('PostgreSQL: the same argv on both legs', () {
+    test('PostgreSQL: the same calls on both legs', () {
       expect(
-        dbClientArgv(DbEngine.postgres, 'psql', sudo: true),
-        dbClientArgv(DbEngine.postgres, 'psql', sudo: false),
+        dbClientCalls(DbEngine.postgres, 'psql', sudo: true),
+        dbClientCalls(DbEngine.postgres, 'psql', sudo: false),
       );
-      expect(
-        dbClientArgv(DbEngine.postgres, 'psql', sudo: true),
-        isNot(contains('--no-defaults')),
-      );
+      for (final c in dbClientCalls(DbEngine.postgres, 'psql', sudo: true)) {
+        expect(c, isNot(contains('--no-defaults')));
+      }
     });
 
     test('MySQL markers read a table, so they clear stale diagnostics', () {
@@ -234,26 +276,31 @@ void main() {
       }
     });
 
-    test('PostgreSQL: a marker -c before every statement', () {
-      final argv = dbClientArgv(DbEngine.postgres, 'psql', sudo: false);
-      expect(argv.take(7), [
-        'psql',
-        '-X',
-        '-A',
-        '-t',
-        '-q',
-        '-d',
-        'dbname=postgres connect_timeout=5',
-      ]);
-      expect(argv.skip(7).toList(), [
-        for (final s in postgresLensStatements) ...[
-          '-c',
-          "SELECT 'kelola:${s.section}'",
-          '-c',
-          s.sql,
-        ],
-      ]);
-      expect(argv.contains('ON_ERROR_STOP=1'), isFalse);
+    test('PostgreSQL: a marker -c before every statement, per call', () {
+      final calls = dbClientCalls(DbEngine.postgres, 'psql', sudo: false);
+      expect(calls, hasLength(postgresLensCalls.length));
+      for (var i = 0; i < calls.length; i++) {
+        expect(calls[i].take(7), [
+          'psql',
+          '-X',
+          '-A',
+          '-t',
+          '-q',
+          '-d',
+          'dbname=postgres connect_timeout=5',
+        ]);
+        expect(calls[i].skip(7).toList(), [
+          for (final section in postgresLensCalls[i])
+            for (final s in postgresLensStatements)
+              if (s.section == section) ...[
+                '-c',
+                "SELECT 'kelola:${s.section}'",
+                '-c',
+                s.sql,
+              ],
+        ]);
+        expect(calls[i].contains('ON_ERROR_STOP=1'), isFalse);
+      }
     });
   });
 
@@ -314,18 +361,74 @@ void main() {
       expect(c, contains("C='/usr/bin/psql'"));
     });
 
-    test('the exact argv, single-quoted, on both legs', () {
-      final c = cmd(ServiceId.mariadb, binaries: _mariadbBins);
-      String args({required bool sudo}) =>
-          dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: sudo)
-              .skip(1)
-              .map(shellSingleQuote)
-              .join(' ');
-      expect(c, contains('o=\$("\$C" ${args(sudo: false)} 2>'));
-      expect(c, contains('sudo -n "\$C" ${args(sudo: true)}'));
-      expect(args(sudo: true), startsWith("'--no-defaults' "));
-      expect(c, isNot(contains('sudo -n "\$C" ${args(sudo: false)}')));
-      expect(c, contains("C='/usr/bin/mariadb'"));
+    test('the exact argv of every call, single-quoted, on both legs', () {
+      for (final (id, engine, bins, client, sudoCmd) in [
+        (ServiceId.mariadb, DbEngine.mysqlFamily, _mariadbBins,
+            '/usr/bin/mariadb', 'sudo -n'),
+        (ServiceId.postgres, DbEngine.postgres,
+            const {'psql': '/usr/bin/psql'}, '/usr/bin/psql',
+            'sudo -n -u postgres'),
+      ]) {
+        final c = cmd(id, binaries: bins);
+        String args(List<String> argv) =>
+            argv.skip(1).map(shellSingleQuote).join(' ');
+        final plain = dbClientCalls(engine, client, sudo: false);
+        final root = dbClientCalls(engine, client, sudo: true);
+        expect(plain.length, greaterThan(1));
+        for (var i = 0; i < plain.length; i++) {
+          expect(c, contains('o=\$("\$C" ${args(plain[i])} 2>/dev/null'),
+              reason: '$id call $i');
+          expect(c, contains('$sudoCmd "\$C" ${args(root[i])} 2>'),
+              reason: '$id call $i');
+        }
+        if (engine == DbEngine.mysqlFamily) {
+          expect(args(root.first), startsWith("'--no-defaults' "));
+          expect(c, isNot(contains('sudo -n "\$C" ${args(plain.first)}')));
+        }
+        expect(c, contains("C='$client'"));
+      }
+    });
+
+    test('the leg is decided once, from call 1; the rest run on that leg',
+        () {
+      for (final (id, engine, client) in [
+        (ServiceId.mysql, DbEngine.mysqlFamily, 'mysql'),
+        (ServiceId.postgres, DbEngine.postgres, 'psql'),
+      ]) {
+        final c = cmd(id);
+        String args(List<String> argv) =>
+            argv.skip(1).map(shellSingleQuote).join(' ');
+        final plain = dbClientCalls(engine, client, sudo: false);
+        final root = dbClientCalls(engine, client, sudo: true);
+        final plainLeg = c.indexOf('echo @leg=plain');
+        final sudoLeg = c.indexOf('echo @leg=sudo');
+        expect(c.indexOf(args(plain.first)), lessThan(plainLeg));
+        for (final p in plain.skip(1)) {
+          final at = c.indexOf('"\$C" ${args(p)} 2>');
+          expect(at, greaterThan(plainLeg), reason: '$id');
+          expect(at, lessThan(c.indexOf('sudo -n')), reason: '$id');
+          if (engine == DbEngine.mysqlFamily) {
+            expect(c.indexOf('"\$C" ${args(p)}', at + 1), -1, reason: '$id');
+          }
+        }
+        // Call 1 under sudo runs twice (its output, then its stderr alone);
+        // the rest once each, only after the sudo leg is chosen.
+        expect(
+          '"\$C" ${args(root.first)} 2>'.allMatches(c),
+          hasLength(engine == DbEngine.postgres ? 3 : 2),
+        );
+        for (final r in root.skip(1)) {
+          final at = c.lastIndexOf('"\$C" ${args(r)} 2>');
+          expect(at, greaterThan(sudoLeg), reason: '$id');
+          expect(
+            '"\$C" ${args(r)} 2>'.allMatches(c),
+            hasLength(engine == DbEngine.postgres ? 2 : 1),
+            reason: '$id',
+          );
+        }
+        // Only call 1 decides: one version check per leg.
+        expect('*kelola:version*'.allMatches(c), hasLength(2));
+      }
     });
 
     test('host output gets the | prefix', () {
@@ -389,15 +492,24 @@ FAKE_ROOT=1 exec "$@"
 ''');
         // Each fake prints its client's real framing: mysql -B repeats the
         // marker (header and row) and heads the version with `VERSION()`;
-        // psql -A -t prints bare rows.
-        for (final (client, rows) in [
-          ('mysql', r'kelola:version\nkelola:version\nVERSION()\n10.11.6-MariaDB\n'),
-          ('psql', r'kelola:version\n16.4\n'),
+        // psql -A -t prints bare rows. A call is known by its markers: the
+        // first holds `kelola:version`, the last `kelola:sizes`. Each call's
+        // argv goes to its own file, `argv<n>` or `argv<n>.root`.
+        for (final (client, first, last) in [
+          (
+            'mysql',
+            r'kelola:version\nkelola:version\nVERSION()\n10.11.6-MariaDB\n',
+            r'kelola:sizes\nkelola:sizes\nname\tbytes\nappdb\t12345\n',
+          ),
+          ('psql', r'kelola:version\n16.4\n', r'kelola:sizes\nappdb|12345\n'),
         ]) {
           exe(client, '''#!/bin/sh
-printf '%s\\n' "\$@" > "\$D/argv\${FAKE_ROOT:+.root}"
-if [ "\$CLIENT_MODE" = ok ] || { [ "\$CLIENT_MODE" = rootonly ] && [ -n "\$FAKE_ROOT" ]; }; then
-  printf '$rows'; exit 0
+case "\$*" in *kelola:version*) n=1 ;; *kelola:sizes*) n=3 ;; *) n=2 ;; esac
+printf '%s\n' "\$@" > "\$D/argv\$n\${FAKE_ROOT:+.root}"
+[ "\$CLIENT_MODE" = firstonly ] && [ \$n != 1 ] && { echo "ERROR 2013 (HY000): Lost connection" >&2; exit 1; }
+if [ "\$CLIENT_MODE" = ok ] || [ "\$CLIENT_MODE" = firstonly ] || { [ "\$CLIENT_MODE" = rootonly ] && [ -n "\$FAKE_ROOT" ]; }; then
+  case \$n in 1) printf '$first' ;; 3) printf '$last' ;; esac
+  exit 0
 fi
 echo "ERROR 1045 (28000): Access denied" >&2; exit 1
 ''');
@@ -436,47 +548,89 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         ).parse(r.stdout as String, '', 0);
       }
 
-      test('plain works: plain, with the exact argv', () async {
-        final l = await run(ServiceId.mysql, client: 'ok');
-        expect(l.leg, DbAccess.plain);
-        expect(l.version, '10.11.6-MariaDB');
-        expect(
-          File('${dir.path}/argv').readAsLinesSync(),
-          dbClientArgv(DbEngine.mysqlFamily, 'mysql', sudo: false)
-              .skip(1)
-              .toList(),
-        );
+      List<String>? argv(int n, {bool root = false}) {
+        final f = File('${dir.path}/argv$n${root ? '.root' : ''}');
+        return f.existsSync() ? f.readAsLinesSync() : null;
+      }
+
+      List<List<String>> calls(DbEngine e, String c, {required bool sudo}) => [
+        for (final a in dbClientCalls(e, c, sudo: sudo)) a.skip(1).toList(),
+      ];
+
+      test('plain works: plain, every call with its exact argv, output of '
+          'all calls read', () async {
+        for (final (id, e, c) in [
+          (ServiceId.mysql, DbEngine.mysqlFamily, 'mysql'),
+          (ServiceId.postgres, DbEngine.postgres, 'psql'),
+        ]) {
+          final l = await run(id, client: 'ok');
+          expect(l.leg, DbAccess.plain, reason: '$id');
+          expect(l.version, id == ServiceId.postgres ? '16.4' : '10.11.6-MariaDB');
+          expect(l.sizes, [(name: 'appdb', bytes: 12345)], reason: '$id');
+          final want = calls(e, c, sudo: false);
+          expect(want, hasLength(3));
+          for (var i = 0; i < want.length; i++) {
+            expect(argv(i + 1), want[i], reason: '$id call ${i + 1}');
+            expect(argv(i + 1, root: true), isNull, reason: '$id');
+          }
+          for (final f in dir.listSync().whereType<File>()) {
+            if (f.path.contains('argv')) f.deleteSync();
+          }
+        }
       });
 
-      test('root only: sudo, --no-defaults on the sudo leg only', () async {
+      test('call 1 decides: a later call failing keeps the plain leg and '
+          'never reaches sudo', () async {
+        final l = await run(ServiceId.mysql, client: 'firstonly');
+        expect(l.leg, DbAccess.plain);
+        expect(l.version, '10.11.6-MariaDB');
+        expect(l.sizes, isEmpty);
+        expect(argv(2), isNotNull);
+        expect(argv(3), isNotNull);
+        for (final n in [1, 2, 3]) {
+          expect(argv(n, root: true), isNull);
+        }
+      });
+
+      test('root only: sudo, --no-defaults on the sudo leg only, every call '
+          'under sudo', () async {
         final l = await run(ServiceId.mysql, client: 'rootonly');
         expect(l.leg, DbAccess.sudo);
         expect(l.version, '10.11.6-MariaDB');
-        final plain = File('${dir.path}/argv').readAsLinesSync();
-        final root = File('${dir.path}/argv.root').readAsLinesSync();
-        expect(
-          plain,
-          dbClientArgv(DbEngine.mysqlFamily, 'mysql', sudo: false)
-              .skip(1)
-              .toList(),
-        );
-        expect(plain, isNot(contains('--no-defaults')));
-        expect(
-          root,
-          dbClientArgv(DbEngine.mysqlFamily, 'mysql', sudo: true)
-              .skip(1)
-              .toList(),
-        );
-        expect(root.first, '--no-defaults');
+        expect(l.sizes, [(name: 'appdb', bytes: 12345)]);
+        final plain = calls(DbEngine.mysqlFamily, 'mysql', sudo: false);
+        final root = calls(DbEngine.mysqlFamily, 'mysql', sudo: true);
+        // Only call 1 runs plain; the rest run only on the chosen leg.
+        expect(argv(1), plain.first);
+        expect(argv(1), isNot(contains('--no-defaults')));
+        expect(argv(2), isNull);
+        expect(argv(3), isNull);
+        for (var i = 0; i < root.length; i++) {
+          expect(argv(i + 1, root: true), root[i]);
+          expect(root[i].first, '--no-defaults');
+        }
       });
 
-      test('postgres root only: sudo -u postgres, exact argv', () async {
+      test('postgres root only: sudo -u postgres, exact argv per call',
+          () async {
         final l = await run(ServiceId.postgres, client: 'rootonly');
         expect(l.leg, DbAccess.sudo);
-        expect(
-          File('${dir.path}/argv.root').readAsLinesSync(),
-          dbClientArgv(DbEngine.postgres, 'psql', sudo: true).skip(1).toList(),
-        );
+        expect(l.sizes, [(name: 'appdb', bytes: 12345)]);
+        final root = calls(DbEngine.postgres, 'psql', sudo: true);
+        for (var i = 0; i < root.length; i++) {
+          expect(argv(i + 1, root: true), root[i]);
+        }
+        expect(argv(2), isNull);
+      });
+
+      test('postgres sudo refused: denied (nosudo), from call 1 only',
+          () async {
+        final l =
+            await run(ServiceId.postgres, client: 'rootonly', sudo: 'refuse');
+        expect(l.leg, DbAccess.denied);
+        expect(l.sudoRefused, isTrue);
+        expect(argv(2), isNull);
+        expect(argv(2, root: true), isNull);
       });
 
       test('sudo refused: denied (nosudo)', () async {
@@ -518,6 +672,9 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         final l = await run(ServiceId.mysql, client: 'never');
         expect(l.leg, DbAccess.denied);
         expect(l.overall.name, 'warning');
+        expect(argv(1, root: true), isNotNull);
+        expect(argv(2), isNull);
+        expect(argv(2, root: true), isNull);
       });
 
       test('allowSudo false never reaches sudo', () async {

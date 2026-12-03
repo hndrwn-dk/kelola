@@ -31,12 +31,16 @@ const _facts = HostFacts(
 const _p = 'hendr ALL=(root) NOPASSWD: ';
 const _pg = 'hendr ALL=(postgres) NOPASSWD: ';
 
-/// The M53 database lines, as `kelola-web` holds them.
-String _mysqlRule(String client) =>
-    sudoersEscapeArgs(dbClientArgv(DbEngine.mysqlFamily, client, sudo: true));
-final _psqlRule = sudoersEscapeArgs(
-  dbClientArgv(DbEngine.postgres, '/usr/bin/psql', sudo: true),
-);
+/// The M53 database lines, one per client call, as `kelola-web` holds them.
+List<String> _mysqlRules(String client) => [
+  for (final a in dbClientCalls(DbEngine.mysqlFamily, client, sudo: true))
+    sudoersEscapeArgs(a),
+];
+final _psqlRules = [
+  for (final a in dbClientCalls(DbEngine.postgres, '/usr/bin/psql', sudo: true))
+    sudoersEscapeArgs(a),
+];
+String _part(int i, int n) => ', part ${i + 1} of $n';
 
 Map<String, String> _captures() {
   final raw =
@@ -181,11 +185,13 @@ void main() {
       '/usr/sbin/httpd -M': 'List the Apache modules',
       '/usr/bin/tail -n 200 /var/log/php8.3-fpm.log':
           'Read the last 200 lines of /var/log/php8.3-fpm.log',
-      _mysqlRule('/usr/bin/mariadb'): 'Read MariaDB status (metadata only)',
-      _mysqlRule('/usr/bin/mysql'):
-          'Read MySQL or MariaDB status (metadata only)',
+      for (final (i, r) in _mysqlRules('/usr/bin/mariadb').indexed)
+        r: 'Read MariaDB status (metadata only)${_part(i, 3)}',
+      for (final (i, r) in _mysqlRules('/usr/bin/mysql').indexed)
+        r: 'Read MySQL or MariaDB status (metadata only)${_part(i, 3)}',
       // E3: a bare command (a listing) does not say who it runs as.
-      _psqlRule: 'Read PostgreSQL status (metadata only)',
+      for (final (i, r) in _psqlRules.indexed)
+        r: 'Read PostgreSQL status (metadata only)${_part(i, 3)}',
       // No arguments in a rule means any arguments.
       '/opt/backup/run.sh':
           'Run /opt/backup/run.sh with any arguments as root',
@@ -210,7 +216,9 @@ void main() {
         final pg = cmd.startsWith('/usr/bin/psql ');
         expect(
           describeKelolaSudoRule('${pg ? _pg : _p}$cmd'),
-          pg ? 'Read PostgreSQL status as postgres (metadata only)' : words,
+          pg
+              ? words.replaceFirst('status', 'status as postgres')
+              : words,
         );
         // Each is a Kelola rule, also as sudo -n -l lists it.
         if (cmd.startsWith('/usr/')) {
@@ -222,9 +230,9 @@ void main() {
     test('database rules: only the exact lens argv, and psql only as postgres', () {
       // The same command as a listing prints it, escapes removed.
       for (final cmd in [
-        _mysqlRule('/usr/bin/mariadb'),
-        _mysqlRule('/usr/bin/mysql'),
-        _psqlRule,
+        ..._mysqlRules('/usr/bin/mariadb'),
+        ..._mysqlRules('/usr/bin/mysql'),
+        ..._psqlRules,
       ]) {
         final plain = sudoersUnescapeArgs(cmd);
         expect(isKelolaSudoCommand(plain), isTrue, reason: plain);
@@ -235,8 +243,11 @@ void main() {
         '/usr/bin/mysql',
         '/usr/bin/mariadb --force -B -e SELECT 1',
         r'/usr/bin/psql -c DROP\ DATABASE\ x',
-        '/usr/local/bin/mysql ${_mysqlRule('/usr/bin/mysql').substring(15)}',
-        '${_mysqlRule('/usr/bin/mysql')} x',
+        '/usr/local/bin/mysql ${_mysqlRules('/usr/bin/mysql').first.substring(15)}',
+        '${_mysqlRules('/usr/bin/mysql').first} x',
+        // Two calls run together are no call of the lens.
+        '${_mysqlRules('/usr/bin/mysql')[0]}; '
+            '${_mysqlRules('/usr/bin/mysql')[1].substring(15)}',
       ]) {
         expect(isKelolaSudoCommand(other), isFalse, reason: other);
         expect(describeKelolaSudoRule(other), isNot(contains('metadata only')),
@@ -245,23 +256,24 @@ void main() {
       // psql run as root (not a line Kelola writes) is not called "as
       // postgres".
       expect(
-        describeKelolaSudoRule('$_p$_psqlRule'),
+        describeKelolaSudoRule('$_p${_psqlRules.first}'),
         isNot(contains('as postgres')),
       );
       // MariaDB SQL through psql, or psql SQL through mysql: neither.
       expect(
         describeKelolaSudoRule(
-          '/usr/bin/psql ${_mysqlRule('/usr/bin/mysql').substring(15)}',
+          '/usr/bin/psql ${_mysqlRules('/usr/bin/mysql').first.substring(15)}',
         ),
         isNot(contains('metadata only')),
       );
     });
 
     test('a long rule is shown cut to 80 characters; short ones whole', () {
-      final line = '$_pg$_psqlRule';
+      final rule = _psqlRules.last;
+      final line = '$_pg$rule';
       final short = kelolaSudoRuleShortCommand(line);
-      expect(short, '${_psqlRule.substring(0, 80)}…');
-      expect(kelolaSudoRuleCommand(line), _psqlRule);
+      expect(short, '${rule.substring(0, 80)}…');
+      expect(kelolaSudoRuleCommand(line), rule);
       expect(
         kelolaSudoRuleShortCommand('$_p/usr/sbin/nginx -t'),
         '/usr/sbin/nginx -t',
@@ -269,27 +281,29 @@ void main() {
     });
 
     test('real sudo 1.9.15 listing of every M53 lens line reads back', () {
-      // `sudo -l` (classic 1.9.15p5, WSL Ubuntu) of the generated
-      // kelola-web lines; captured for `nobody` with runas `daemon`, names
-      // swapped after. It prints `\,` `\:` `\=` in the SQL. The MySQL
-      // lines' `--no-defaults` was added by hand after the capture.
+      // `sudo -l -U nobody` (classic 1.9.15p5, WSL Ubuntu) of the generated
+      // kelola-web lines, one database line per client call; user and host
+      // names swapped after. It prints `\,` `\:` `\=` in the SQL.
       final listing = File(
         'test/fixtures/sudoers/sudo_list_m53_lens.txt',
       ).readAsStringSync();
       expect(listing, contains(r"'epoch'\,now()"));
       final c = parseSudoListingCommands(listing);
-      expect(c, hasLength(13));
-      expect(c.where(isKelolaSudoCommand), hasLength(13));
+      expect(c, hasLength(19));
+      expect(c.where(isKelolaSudoCommand), hasLength(19));
       expect(c.map(describeKelolaSudoRule).skip(5), [
         'Test the Apache config',
         'Print the Apache vhosts',
         'List the Apache modules',
         'Test the PHP-FPM config',
         'Read the last 200 lines of /var/log/php8.3-fpm.log',
-        'Read MariaDB status (metadata only)',
-        'Read MySQL or MariaDB status (metadata only)',
+        for (var i = 0; i < 3; i++)
+          'Read MariaDB status (metadata only)${_part(i, 3)}',
+        for (var i = 0; i < 3; i++)
+          'Read MySQL or MariaDB status (metadata only)${_part(i, 3)}',
         // E3: the listing drops the runas, so it is not claimed.
-        'Read PostgreSQL status (metadata only)',
+        for (var i = 0; i < 3; i++)
+          'Read PostgreSQL status (metadata only)${_part(i, 3)}',
       ]);
     });
 

@@ -17,6 +17,7 @@ import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/db_lens_sql.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
+import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/sudoers_install_script.dart';
 import 'package:kelola/domain/sudo/web_sudoers_grant.dart';
 
@@ -908,25 +909,68 @@ void main() {
       );
     });
 
-    test('the client argv carries exactly the pinned SQL', () {
+    test('the client calls carry exactly the pinned SQL', () {
       for (final sudo in [false, true]) {
-        final my = dbClientArgv(DbEngine.mysqlFamily, 'mariadb', sudo: sudo);
-        final e = my[my.indexOf('-e') + 1];
-        for (final s in mysql) {
-          expect(e, contains(s));
+        final calls =
+            dbClientCalls(DbEngine.mysqlFamily, 'mariadb', sudo: sudo);
+        expect(calls, hasLength(mysqlLensCalls.length));
+        final es = <String>[];
+        for (final my in calls) {
+          final e = my[my.indexOf('-e') + 1];
+          expect(my.last, e);
+          expect(my.where((a) => a == '-e'), hasLength(1));
+          // The sudo leg reads no option files; the plain leg keeps them.
+          expect(my.contains('--no-defaults'), sudo);
+          if (sudo) expect(my[1], '--no-defaults');
+          es.add(e);
         }
-        expect(my.last, e);
-        // The sudo leg reads no option files; the plain leg keeps them.
-        expect(my.contains('--no-defaults'), sudo);
-        if (sudo) expect(my[1], '--no-defaults');
+        // Every statement in some call; the -e texts hold nothing else.
+        for (final s in mysql) {
+          expect(es.any((e) => e.contains(s)), isTrue, reason: s);
+        }
+        expect(
+          es.join('; ').split('; ').where((p) => !markers.contains(p)).toList(),
+          [
+            for (final sections in mysqlLensCalls)
+              for (final section in sections)
+                for (final s in mysqlLensStatements)
+                  if (s.section == section) s.sql,
+          ],
+        );
       }
-      final pgArgv = dbClientArgv(DbEngine.postgres, 'psql', sudo: true);
       final cs = [
-        for (var i = 0; i < pgArgv.length - 1; i++)
-          if (pgArgv[i] == '-c') pgArgv[i + 1],
+        for (final pgArgv
+            in dbClientCalls(DbEngine.postgres, 'psql', sudo: true))
+          for (var i = 0; i < pgArgv.length - 1; i++)
+            if (pgArgv[i] == '-c') pgArgv[i + 1],
       ];
       for (final s in pg) {
         expect(cs, contains(s));
+      }
+      expect(cs.where((c) => !c.startsWith("SELECT 'kelola:")), hasLength(pg.length));
+    });
+
+    test('every database rule stays within sudoersArgsMax', () {
+      // sudo-rs refuses a command token over 1,024 bytes (unescaped, path
+      // included); the cap on the escaped arguments keeps well under it.
+      expect(sudoersArgsMax, lessThanOrEqualTo(900));
+      for (final (engine, names) in [
+        (DbEngine.mysqlFamily, ['mariadb', 'mysql']),
+        (DbEngine.postgres, ['psql']),
+      ]) {
+        for (final dir in webGrantSystemDirs) {
+          for (final name in names) {
+            for (final argv in dbClientCalls(engine, '$dir/$name', sudo: true)) {
+              final args = sudoersEscapeArgs(argv.sublist(1));
+              expect(
+                args.length,
+                lessThanOrEqualTo(sudoersArgsMax),
+                reason: '$dir/$name: ${args.substring(0, 60)}',
+              );
+              expect(argv.join(' ').length, lessThan(1024));
+            }
+          }
+        }
       }
     });
 

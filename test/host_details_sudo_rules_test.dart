@@ -224,7 +224,7 @@ void main() {
 
   group('E1, E3: a long database rule', () {
     final psql = sudoersEscapeArgs(
-      dbClientArgv(DbEngine.postgres, '/usr/bin/psql', sudo: true),
+      dbClientCalls(DbEngine.postgres, '/usr/bin/psql', sudo: true).first,
     );
     final pgLine = 'hendra ALL=(postgres) NOPASSWD: $psql';
     final rootLine = '$_p$psql';
@@ -242,10 +242,17 @@ void main() {
     test('token: the program name past 120 characters, else the command', () {
       expect(psql.length, greaterThan(120));
       expect(kelolaSudoRuleConfirmToken(pgLine), 'psql');
-      final my = sudoersEscapeArgs(
-        dbClientArgv(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true),
-      );
-      expect(kelolaSudoRuleConfirmToken('$_p$my'), 'mariadb');
+      // Every call's line, of both engines.
+      for (final (e, client, name) in [
+        (DbEngine.mysqlFamily, '/usr/bin/mariadb', 'mariadb'),
+        (DbEngine.postgres, '/usr/bin/psql', 'psql'),
+      ]) {
+        for (final a in dbClientCalls(e, client, sudo: true)) {
+          final cmd = sudoersEscapeArgs(a);
+          expect(cmd.length, greaterThan(120));
+          expect(kelolaSudoRuleConfirmToken('$_p$cmd'), name);
+        }
+      }
       expect(
         kelolaSudoRuleConfirmToken('$_p/usr/sbin/nginx -t'),
         '/usr/sbin/nginx -t',
@@ -268,7 +275,7 @@ void main() {
     ) async {
       await pump(tester, files: files(pgLine));
       await tester.tap(
-        row('Read PostgreSQL status as postgres (metadata only)'),
+        row('Read PostgreSQL status as postgres (metadata only), part 1 of 3'),
       );
       await tester.pumpAndSettle();
       final sheet = tester.widget<DestructiveConfirmSheet>(

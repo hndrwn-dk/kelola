@@ -23,10 +23,12 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
   return safeWebBinary(binaries, names) ?? names.first;
 }
 
-/// The exact argv the lens runs. With [sudo] it is the argv after `sudo -n`
-/// (MySQL) or `sudo -n -u postgres` (PostgreSQL); the sudo grant lines
-/// (Decision 2) are built from that form, so it must stay byte-identical.
-/// Without [sudo] it is the plain leg's argv.
+/// The exact argv of each client call the lens runs, in order: one per
+/// entry of [mysqlLensCalls] / [postgresLensCalls]. With [sudo] each is the
+/// argv after `sudo -n` (MySQL) or `sudo -n -u postgres` (PostgreSQL); the
+/// sudo grant lines (Decision 2, one per call) are built from that form, so
+/// it must stay byte-identical. Without [sudo] it is the plain leg's argv.
+/// The first call reads `version` and alone decides the leg.
 ///
 /// MySQL's sudo leg starts with `--no-defaults` (it must be the first
 /// option), so the client run as root reads no option files and uses only
@@ -34,48 +36,56 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// config (`~/.my.cnf`). PostgreSQL's argv is the same for both legs (`-X`
 /// already skips `psqlrc`).
 ///
-/// MySQL: one `-e` holding every statement, each section preceded by its
-/// marker row `SELECT 'kelola:<section>' FROM information_schema.ENGINES
-/// LIMIT 1` ([mysqlMarkerSql]; once per run of entries with the
-/// same section), joined with `; `. `--force` keeps going past a statement
-/// the server lacks; `-B` escapes line breaks. `--skip-raw`,
-/// `--column-names` and `--skip-vertical` override an option file that
-/// would break that escaping or the header-mapped parse.
+/// MySQL: one `-e` per call holding its sections' statements, each section
+/// preceded by its marker row `SELECT 'kelola:<section>' FROM
+/// information_schema.ENGINES LIMIT 1` ([mysqlMarkerSql]), joined with
+/// `; `. `--force` keeps going past a statement the server lacks; `-B`
+/// escapes line breaks. `--skip-raw`, `--column-names` and
+/// `--skip-vertical` override an option file that would break that escaping
+/// or the header-mapped parse.
 ///
 /// PostgreSQL: a `-c` marker row before every statement's `-c`. No
 /// `ON_ERROR_STOP`, so one failing statement is a section error only. The
 /// connection string is one element with single spaces (sudoers-exact).
-List<String> dbClientArgv(
+List<List<String>> dbClientCalls(
   DbEngine e,
   String client, {
   required bool sudo,
 }) => switch (e) {
   DbEngine.mysqlFamily => [
-    client,
-    if (sudo) '--no-defaults',
-    '--force',
-    '-B',
-    '--skip-raw',
-    '--column-names',
-    '--skip-vertical',
-    '--connect-timeout=5',
-    '-e',
-    _mysqlScript(),
+    for (final sections in mysqlLensCalls)
+      [
+        client,
+        if (sudo) '--no-defaults',
+        '--force',
+        '-B',
+        '--skip-raw',
+        '--column-names',
+        '--skip-vertical',
+        '--connect-timeout=5',
+        '-e',
+        _mysqlScript(sections),
+      ],
   ],
   DbEngine.postgres => [
-    client,
-    '-X',
-    '-A',
-    '-t',
-    '-q',
-    '-d',
-    'dbname=postgres connect_timeout=5',
-    for (final s in postgresLensStatements) ...[
-      '-c',
-      "SELECT 'kelola:${s.section}'",
-      '-c',
-      s.sql,
-    ],
+    for (final sections in postgresLensCalls)
+      [
+        client,
+        '-X',
+        '-A',
+        '-t',
+        '-q',
+        '-d',
+        'dbname=postgres connect_timeout=5',
+        for (final section in sections)
+          for (final s in postgresLensStatements)
+            if (s.section == section) ...[
+              '-c',
+              "SELECT 'kelola:${s.section}'",
+              '-c',
+              s.sql,
+            ],
+      ],
   ],
 };
 
@@ -84,16 +94,15 @@ List<String> dbClientArgv(
 String mysqlMarkerSql(String section) =>
     "SELECT 'kelola:$section' $mysqlMarkerFrom";
 
-String _mysqlScript() {
-  final parts = <String>[];
-  String? last;
-  for (final s in mysqlLensStatements) {
-    if (s.section != last) parts.add(mysqlMarkerSql(s.section));
-    parts.add(s.sql);
-    last = s.section;
-  }
-  return parts.join('; ');
-}
+/// One call's `-e` text: each of [sections] as its marker row, then its
+/// statements in [mysqlLensStatements] order.
+String _mysqlScript(List<String> sections) => [
+  for (final section in sections) ...[
+    mysqlMarkerSql(section),
+    for (final s in mysqlLensStatements)
+      if (s.section == section) s.sql,
+  ],
+].join('; ');
 
 /// Shell condition: the host has no `sudo` command. Constant text.
 const dbSudoMissingCondition = '! command -v sudo >/dev/null 2>&1';
@@ -101,7 +110,9 @@ const dbSudoMissingCondition = '! command -v sudo >/dev/null 2>&1';
 /// M53 §8: one read-only exec behind the MariaDB / MySQL / PostgreSQL lens.
 /// No stored password, ever: the plain client first (`~/.my.cnf`,
 /// `~/.pgpass`, peer / unix_socket auth), then, only when [allowSudo], the
-/// same argv under `sudo -n` (`sudo -n -u postgres` for PostgreSQL).
+/// same argv under `sudo -n` (`sudo -n -u postgres` for PostgreSQL). The
+/// first of [dbClientCalls] picks the leg; the other calls run on that leg
+/// only, and their output is read as one.
 ///
 /// The host is untrusted: the client path came from its output and is used
 /// only after [isSafeWebBinaryPath], then single-quoted. Everything else in
@@ -154,28 +165,36 @@ class DbLensProbe extends Probe<DbLens> {
     if (inContainer) return 'echo @leg=container';
     final client = dbLensClient(id, binaries);
     final engine = _pg ? DbEngine.postgres : DbEngine.mysqlFamily;
-    String args({required bool sudo}) => dbClientArgv(engine, client, sudo: sudo)
-        .skip(1)
-        .map(shellSingleQuote)
-        .join(' ');
-    final run = '"\$C" ${args(sudo: false)}';
-    final asRoot = '"\$C" ${args(sudo: true)}';
-    final sudo = _pg ? 'sudo -n -u postgres $asRoot' : 'sudo -n $asRoot';
+    final sudoPrefix = _pg ? 'sudo -n -u postgres' : 'sudo -n';
+    List<String> calls({required bool sudo}) => [
+      for (final argv in dbClientCalls(engine, client, sudo: sudo))
+        '"\$C" ${argv.skip(1).map(shellSingleQuote).join(' ')}',
+    ];
+    final plain = calls(sudo: false);
+    final root = [for (final c in calls(sudo: true)) '$sudoPrefix $c'];
+    // The calls after the first, on the leg the first one chose.
+    String rest(List<String> leg, String indent) => [
+      for (final c in leg.skip(1))
+        '\n$indent  o=\$($c 2>/dev/null </dev/null); out "\$o"',
+    ].join();
     return [
       webSbinPathLine,
       'export LC_ALL=C',
       webOutShellFn,
       'C=${shellSingleQuote(client)}',
-      // Plain leg: the login's own client config or socket auth.
-      'o=\$($run 2>/dev/null </dev/null)',
-      r'case "$o" in *kelola:version*) echo @leg=plain; out "$o" ;;',
+      // Plain leg: the login's own client config or socket auth. Call 1
+      // alone decides the leg; the rest run on it.
+      'o=\$(${plain.first} 2>/dev/null </dev/null)',
+      'case "\$o" in *kelola:version*) echo @leg=plain; out "\$o"'
+          '${rest(plain, '')} ;;',
       if (allowSudo) ...[
-        '*) o=\$($sudo 2>/dev/null </dev/null)',
-        r'  case "$o" in *kelola:version*) echo @leg=sudo; out "$o" ;;',
+        '*) o=\$(${root.first} 2>/dev/null </dev/null)',
+        '  case "\$o" in *kelola:version*) echo @leg=sudo; out "\$o"'
+            '${rest(root, '  ')} ;;',
         // No version: sudo refused, or it ran and the server said no. Only
-        // sudo's own lines tell which, so the failed call runs once more for
-        // its stderr alone.
-        '  *) e=\$($sudo 2>&1 >/dev/null </dev/null); r=\$?',
+        // sudo's own lines tell which, so the failed call 1 runs once more
+        // for its stderr alone.
+        '  *) e=\$(${root.first} 2>&1 >/dev/null </dev/null); r=\$?',
         // A host without sudo is told apart (E4): no grant can help there.
         '    if $dbSudoMissingCondition; then echo @leg=nosudobin; '
             'elif ${webSudoRefusedCondition('r', 'e')}; then '

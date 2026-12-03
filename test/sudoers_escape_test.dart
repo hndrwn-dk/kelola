@@ -82,10 +82,11 @@ void main() {
       (DbEngine.mysqlFamily, '/usr/bin/mariadb'),
       (DbEngine.postgres, '/usr/bin/psql'),
     ]) {
-      final argv = dbClientArgv(engine, client, sudo: true);
-      final line = sudoersEscapeArgs(argv);
-      expect(sudoersUnescapeArgs(line), argv.join(' '));
-      expect(line, isNot(contains('  ')));
+      for (final argv in dbClientCalls(engine, client, sudo: true)) {
+        final line = sudoersEscapeArgs(argv);
+        expect(sudoersUnescapeArgs(line), argv.join(' '));
+        expect(line, isNot(contains('  ')));
+      }
     }
     // Each SQL constant on its own, too.
     for (final s in [...mysqlLensStatements, ...postgresLensStatements]) {
