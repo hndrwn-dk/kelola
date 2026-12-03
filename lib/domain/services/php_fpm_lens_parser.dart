@@ -280,15 +280,34 @@ bool _isPoolName(String s) =>
     s.length <= 128 &&
     s.codeUnits.every((c) => c >= 0x20 && c != 0x7f);
 
-/// `<pid> <etimes> <rss> <args>`.
+/// A `ps` row in either shape the probe prints: procps
+/// `<pid> <etimes> <rss> <args>`, or BusyBox `<pid> <rss> <args>`, whose rss
+/// past 9999 kB reads `32m` or `1.5g` (kB scaled by 1024 per step). Args
+/// always start with `php-fpm:` (the probe filters on it), so the shapes
+/// never overlap.
 ({int pid, int rss, String args})? _proc(String line) {
   final m = RegExp(r'^\s*(\d{1,9})\s+(\d{1,12})\s+(\d{1,12})\s+(.+)$')
       .firstMatch(line);
-  if (m == null) return null;
+  if (m != null) {
+    return (
+      pid: int.parse(m.group(1)!),
+      rss: int.parse(m.group(3)!),
+      args: m.group(4)!.trim(),
+    );
+  }
+  final b = RegExp(r'^\s*(\d{1,9})\s+(\d{1,6}(?:\.\d)?)([mgt]?)\s+(\D.*)$')
+      .firstMatch(line);
+  if (b == null) return null;
+  final scale = switch (b.group(3)) {
+    'm' => 1 << 10,
+    'g' => 1 << 20,
+    't' => 1 << 30,
+    _ => 1,
+  };
   return (
-    pid: int.parse(m.group(1)!),
-    rss: int.parse(m.group(3)!),
-    args: m.group(4)!.trim(),
+    pid: int.parse(b.group(1)!),
+    rss: (double.parse(b.group(2)!) * scale).round(),
+    args: b.group(4)!.trim(),
   );
 }
 

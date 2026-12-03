@@ -200,6 +200,45 @@ void main() {
     expect(l.sectionErrors[PhpFpmSection.pools], 'Could not read the pool config');
   });
 
+  test('procs: procps and BusyBox shapes read the same workers', () {
+    final procps = _parse(_clean(
+      procs: '@read=ok\n|  10  100  2000 php-fpm: master process (x)\n'
+          '|  11  100  1000 php-fpm: pool www\n'
+          '|  12  90  1500 php-fpm: pool www',
+    ));
+    // BusyBox: no uptime column; rss past 9999 kB is scaled (`32m`).
+    final busybox = _parse(_clean(
+      procs: '@read=ok\n|   10  2000 php-fpm: master process (x)\n'
+          '|   11  1000 php-fpm: pool www\n'
+          '|   12  1500 php-fpm: pool www',
+    ));
+    for (final l in [procps, busybox]) {
+      expect(l.sectionErrors.keys, isNot(contains(PhpFpmSection.procs)));
+      expect(l.masterPid, 10);
+      expect(l.pools.single.workers, 2);
+      expect(l.pools.single.rssKb, 2500);
+    }
+    final scaled = _parse(_clean(
+      procs: '@read=ok\n|   10  32m php-fpm: master process (x)\n'
+          '|   11  32m php-fpm: pool www\n'
+          '|   12  1.5g php-fpm: pool www\n'
+          '|   13 9999 php-fpm: pool www',
+    ));
+    expect(scaled.masterPid, 10);
+    expect(scaled.pools.single.workers, 3);
+    expect(scaled.pools.single.rssKb, 32 * 1024 + 1572864 + 9999);
+  });
+
+  test('procs: junk rows in either shape are skipped', () {
+    final l = _parse(_clean(
+      procs: '@read=ok\n|PID   RSS  COMMAND\n|  11  12x php-fpm: pool www\n'
+          '|  11  100 99 99 php-fpm: pool www\n|1234567890 1 php-fpm: pool www\n'
+          '|   12  100 php-fpm: pool www',
+    ));
+    expect(l.pools.single.workers, 1);
+    expect(l.pools.single.rssKb, 100);
+  });
+
   test('procs not read: section error, workers unknown', () {
     final l = _parse(_clean(procs: '@read=fail'));
     expect(l.sectionErrors.keys, contains(PhpFpmSection.procs));

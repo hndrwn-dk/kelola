@@ -447,7 +447,7 @@ List<DetectedService> enableLensServices(
 ) {
   final byId = <ServiceId, DetectedService>{};
   for (final s in [?current, ...cached]) {
-    if (hasLensFor(s) && !s.inContainer) byId.putIfAbsent(s.id, () => s);
+    if (!s.inContainer) byId.putIfAbsent(s.id, () => s);
   }
   return [for (final id in ServiceId.values) ?byId[id]];
 }

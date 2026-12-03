@@ -29,18 +29,6 @@ Map<ServiceId, int> serviceCounts(
   };
 }
 
-/// No filter matches everything; a filter never matches a host with no
-/// cached detection.
-bool matchesService(ServiceDetection? d, ServiceId? filter) {
-  if (filter == null) {
-    return true;
-  }
-  if (d == null) {
-    return false;
-  }
-  return d.services.any((s) => s.id == filter);
-}
-
 /// Short lowercase pill label (FilterPill uppercases it).
 String serviceShortLabel(ServiceId id) => switch (id) {
   ServiceId.nginx => 'nginx',

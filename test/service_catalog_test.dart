@@ -126,9 +126,13 @@ void main() {
     expect(d.matchesOpenrcService('nginx'), isFalse);
   });
 
-  test('hasLens is true for every id; hasLensFor gates containers', () {
+  test('hasLensFor: every host service; containers gated', () {
     for (final id in ServiceId.values) {
-      expect(hasLens(id), isTrue, reason: id.name);
+      expect(
+        hasLensFor(DetectedService(id: id, state: ServiceState.running)),
+        isTrue,
+        reason: id.name,
+      );
     }
     const host = DetectedService(
       id: ServiceId.mariadb,

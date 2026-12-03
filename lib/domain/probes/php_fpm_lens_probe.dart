@@ -63,8 +63,10 @@ final _poolAwk = [
 
 /// Shell: the awk program that prints the global `error_log` of a
 /// php-fpm.conf (before any section, or in `[global]`), without surrounding
-/// quotes. Constant text; the shell whitelists the value afterwards.
-const _errorLogAwk = [
+/// quotes. PHP-FPM uses the last one it reads, so the last is printed, at
+/// END. Constant text; the shell whitelists the value afterwards. Followed by
+/// the file path (single-quoted) when run.
+const phpFpmErrorLogAwk = [
   r'''awk -v q="'" '{ sub(/\r$/, "") }''',
   r'''  /^[ \t]*\[/ { s = 1; g = ($0 ~ /^[ \t]*\[global\][ \t]*$/); next }''',
   r'''  s && !g { next }''',
@@ -73,7 +75,8 @@ const _errorLogAwk = [
   r'''    if (k != "error_log") next''',
   r'''    v = substr($0, i + 1); gsub(/^[ \t]+|[ \t]+$/, "", v); f = substr(v, 1, 1)''',
   r'''    if ((f == "\"" || f == q) && length(v) > 1 && substr(v, length(v), 1) == f) v = substr(v, 2, length(v) - 2)''',
-  r'''    print v; exit }' ''',
+  r'''    last = v; seen = 1 }''',
+  r'''  END { if (seen) print last }' ''',
 ];
 
 /// `'<dir>/'*.conf` from `<dir>/*.conf`: the directory single-quoted, the
@@ -160,11 +163,17 @@ class PhpFpmLensProbe extends Probe<PhpFpmLens> {
       '  out "\$($_poolAwk "\$f" 2>/dev/null | head -n 500)"',
       'done',
       'echo ---PROCS---',
-      r'if p=$(ps -eo pid=,etimes=,rss=,args= 2>/dev/null); then echo @read=ok',
+      // procps: pid, uptime, rss, args. BusyBox ps (Alpine) has no etimes
+      // and may still exit 0 with no output, so empty output also falls
+      // back: pid, rss (`32m` past 9999 kB), args, under a header; uptime
+      // unknown. The parser takes both shapes.
+      r'if p=$(ps -eo pid=,etimes=,rss=,args= 2>/dev/null) && [ -n "$p" ]; then echo @read=ok',
       r'''  out "$(printf '%s\n' "$p" | awk '$4 == "php-fpm:" && ($5 == "master" || $5 == "pool")' | head -n 2000)"''',
+      r'elif p=$(ps -o pid,rss,args 2>/dev/null) && [ -n "$p" ]; then echo @read=ok',
+      r'''  out "$(printf '%s\n' "$p" | awk 'NR > 1 && $3 == "php-fpm:" && ($4 == "master" || $4 == "pool")' | head -n 2000)"''',
       'else echo @read=fail; fi',
       'echo ---ERRLOG---',
-      'e=\$(${_errorLogAwk.join('\n')}${shellSingleQuote(paths.mainConf)} 2>/dev/null)',
+      'e=\$(${phpFpmErrorLogAwk.join('\n')}${shellSingleQuote(paths.mainConf)} 2>/dev/null)',
       // Mirrors isGrantableWebPath: absolute, whitelisted characters, no
       // `..` or `//`, at most 4096 characters. Else the distro default.
       r'case "$e" in (/*) ;; (*) e= ;; esac',

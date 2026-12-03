@@ -117,11 +117,11 @@ void main() {
     expect(servicePillLabel(ServiceId.apache, 1), 'apache 1');
   });
 
-  test('matchesService null rules', () {
-    expect(matchesService(null, ServiceId.nginx), isFalse);
-    expect(matchesService(null, null), isTrue);
-    expect(matchesService(det([ServiceId.nginx]), null), isTrue);
-    expect(matchesService(det([ServiceId.nginx]), ServiceId.apache), isFalse);
+  test('matchesServiceFilter: no detection never matches a service pick', () {
+    expect(
+      matchesServiceFilter(null, null, const ServiceFilterPick(ServiceId.nginx)),
+      isFalse,
+    );
   });
 
   group('fleet screen', () {

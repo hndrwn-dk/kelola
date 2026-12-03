@@ -146,8 +146,23 @@ void main() {
 
     test('ps columns and filter', () {
       final c = probe.command(_apt);
-      expect(c, contains('ps -eo pid=,etimes=,rss=,args='));
+      expect(c, contains('ps -eo pid=,etimes=,rss=,args= 2>/dev/null) && [ -n "\$p" ]'));
       expect(c, contains('php-fpm:'));
+    });
+
+    test('ps falls back to the BusyBox columns, header dropped', () {
+      final c = probe.command(_apt);
+      final full = c.indexOf('ps -eo pid=,etimes=,rss=,args=');
+      final bb = c.indexOf('elif p=\$(ps -o pid,rss,args 2>/dev/null) && [ -n "\$p" ]');
+      expect(bb, greaterThan(full));
+      expect(bb, lessThan(c.indexOf('---ERRLOG---')));
+      expect(c, contains(r'''awk 'NR > 1 && $3 == "php-fpm:" && ($4 == "master" || $4 == "pool")' '''));
+    });
+
+    test('error_log: the last global one wins, read at END', () {
+      final awk = phpFpmErrorLogAwk.join('\n');
+      expect(awk, contains('END { if (seen) print last }'));
+      expect(awk, isNot(contains('exit')));
     });
 
     test('only sudo -n appears', () {
@@ -244,6 +259,38 @@ echo "NOTICE: configuration file x test is successful" >&2
 ''');
     });
     tearDown(() => dir.deleteSync(recursive: true));
+
+    test('error_log: the last valid one in [global] is used', () async {
+      final conf = File('${dir.path}/php-fpm.conf')..writeAsStringSync(
+        '; error_log = /var/log/commented.log\n'
+        'error_log = /var/log/first.log\n'
+        '[global]\n'
+        'pid = /run/php-fpm.pid\n'
+        'error_log = "/var/log/second.log"\n'
+        '[www]\n'
+        'error_log = /var/log/pool.log\n'
+        '[global]\n'
+        "error_log = '/var/log/last.log'\r\n"
+        '[other]\n'
+        'error_log = /var/log/other.log\n',
+      );
+      final r = await Process.run('sh', [
+        '-c',
+        '${phpFpmErrorLogAwk.join('\n')}"\$1"',
+        'sh',
+        conf.path,
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, '/var/log/last.log\n');
+      conf.writeAsStringSync('[www]\nerror_log = /var/log/pool.log\n');
+      final none = await Process.run('sh', [
+        '-c',
+        '${phpFpmErrorLogAwk.join('\n')}"\$1"',
+        'sh',
+        conf.path,
+      ]);
+      expect(none.stdout, '');
+    });
 
     test('framing parses; missing pool files are a section error', () async {
       final p = PhpFpmLensProbe(

@@ -64,7 +64,7 @@ class StackSection extends StatelessWidget {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: context.kc.ink,
+      backgroundColor: Colors.transparent,
       builder: (ctx) => KelolaSheet(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

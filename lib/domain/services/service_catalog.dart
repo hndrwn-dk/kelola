@@ -149,9 +149,6 @@ const List<ServiceDescriptor> kServiceCatalog = [
 ServiceDescriptor descriptorFor(ServiceId id) =>
     kServiceCatalog.firstWhere((d) => d.id == id);
 
-/// M53: every catalog service has a lens (host services).
-bool hasLens(ServiceId id) => true;
-
 /// Whether [s] opens a lens: any host service; a container only for nginx or
 /// Apache (the other container lenses are a follow-up).
 bool hasLensFor(DetectedService s) =>
