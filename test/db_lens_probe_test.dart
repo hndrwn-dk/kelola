@@ -387,11 +387,17 @@ shift
 [ "$1" = -u ] && shift 2
 FAKE_ROOT=1 exec "$@"
 ''');
-        for (final client in ['mysql', 'psql']) {
-          exe(client, r'''#!/bin/sh
-printf '%s\n' "$@" > "$D/argv${FAKE_ROOT:+.root}"
-if [ "$CLIENT_MODE" = ok ] || { [ "$CLIENT_MODE" = rootonly ] && [ -n "$FAKE_ROOT" ]; }; then
-  printf 'kelola:version\n10.11.6-MariaDB\n'; exit 0
+        // Each fake prints its client's real framing: mysql -B repeats the
+        // marker (header and row) and heads the version with `VERSION()`;
+        // psql -A -t prints bare rows.
+        for (final (client, rows) in [
+          ('mysql', r'kelola:version\nkelola:version\nVERSION()\n10.11.6-MariaDB\n'),
+          ('psql', r'kelola:version\n16.4\n'),
+        ]) {
+          exe(client, '''#!/bin/sh
+printf '%s\\n' "\$@" > "\$D/argv\${FAKE_ROOT:+.root}"
+if [ "\$CLIENT_MODE" = ok ] || { [ "\$CLIENT_MODE" = rootonly ] && [ -n "\$FAKE_ROOT" ]; }; then
+  printf '$rows'; exit 0
 fi
 echo "ERROR 1045 (28000): Access denied" >&2; exit 1
 ''');
