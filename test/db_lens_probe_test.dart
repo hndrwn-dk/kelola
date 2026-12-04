@@ -53,14 +53,20 @@ void main() {
         'replica',
         'slave',
         'slave',
+        'slave',
         'sizes',
         'sizes',
       ]);
       // Where empty is an answer, SHOW ERRORS follows in the same section.
       for (final s in ['processlist', 'replica', 'slave', 'sizes']) {
         final run = mysqlLensStatements.where((e) => e.section == s).toList();
-        expect(run.last.sql, mysqlShowErrors, reason: s);
+        expect(run[1].sql, mysqlShowErrors, reason: s);
       }
+      // The SLAVE fallback then prints its done row.
+      expect(
+        mysqlLensStatements.where((e) => e.section == 'slave').last.sql,
+        "SELECT 'kelola:slave:done' $mysqlMarkerFrom",
+      );
       expect(mysqlShowErrors, 'SHOW ERRORS');
       expect(postgresLensStatements.map((s) => s.section), [
         'version',
@@ -216,7 +222,8 @@ void main() {
         mysqlLensStatements[2].sql,
       ].join('; '));
       expect(sql(calls[1]), endsWith(
-        "${mysqlMarkerSql('slave')}; SHOW SLAVE STATUS; SHOW ERRORS",
+        "${mysqlMarkerSql('slave')}; SHOW SLAVE STATUS; SHOW ERRORS; "
+        "${mysqlMarkerSql('slave:done')}",
       ));
       expect(sql(calls[2]), startsWith(mysqlMarkerSql('sizes')));
       expect(sql(calls[2]), endsWith('; SHOW ERRORS'));

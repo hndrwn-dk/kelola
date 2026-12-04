@@ -867,6 +867,8 @@ void main() {
         'replica|SHOW ERRORS',
         'slave|SHOW SLAVE STATUS',
         'slave|SHOW ERRORS',
+        "slave|SELECT 'kelola:slave:done' "
+            'FROM information_schema.ENGINES LIMIT 1',
         'sizes|SELECT TABLE_SCHEMA AS name,SUM(DATA_LENGTH+INDEX_LENGTH) AS bytes '
             'FROM information_schema.TABLES '
             "WHERE TABLE_SCHEMA NOT IN ('information_schema','performance_schema') "

@@ -174,6 +174,8 @@ void main() {
       '|kelola:slave',
       '|kelola:slave',
       ...slave,
+      '|kelola:slave:done',
+      '|kelola:slave:done',
       '|kelola:sizes',
       '|kelola:sizes',
     ].join('\n');
@@ -256,6 +258,8 @@ void main() {
           '|kelola:replica',
           '|kelola:slave',
           '|kelola:slave',
+          '|kelola:slave:done',
+          '|kelola:slave:done',
           '|kelola:sizes',
           '|kelola:sizes',
         ].join('\n'),
@@ -282,6 +286,17 @@ void main() {
       );
       expect(lens.sectionErrors[DbLensSection.sessions], dbNotAvailable);
       expect(lens.sectionErrors[DbLensSection.sizes], dbNotAvailable);
+    });
+
+    test('a stream cut after the SLAVE marker, before its done row: '
+        'replication not read, never "not a replica"', () {
+      final full = out([], []);
+      final cut = full.substring(0, full.indexOf('|kelola:slave:done'));
+      for (final s in [cut, '$cut|kelola:sizes\n|kelola:sizes']) {
+        final lens = parse(s);
+        expect(lens.sectionErrors[DbLensSection.replication], dbNotRead);
+        expect(lens.isReplica, isNull);
+      }
     });
 
     test('a warning-only SHOW ERRORS table is not a failure', () {

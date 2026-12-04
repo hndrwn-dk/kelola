@@ -29,6 +29,8 @@
 |kelola:replica
 |kelola:slave
 |kelola:slave
+|kelola:slave:done
+|kelola:slave:done
 |kelola:sizes
 |kelola:sizes
 |name	bytes

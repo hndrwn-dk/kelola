@@ -25,6 +25,8 @@
 |kelola:slave
 |Level	Code	Message
 |Error	1227	Access denied; you need (at least one of) the SUPER, SLAVE MONITOR privilege(s) for this operation
+|kelola:slave:done
+|kelola:slave:done
 |kelola:sizes
 |kelola:sizes
 |name	bytes

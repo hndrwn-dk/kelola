@@ -32,6 +32,8 @@
 |kelola:slave
 |Slave_IO_State	Master_Host	Master_User	Master_Port	Slave_IO_Running	Slave_SQL_Running	Last_Errno	Last_Error	Seconds_Behind_Master	Last_IO_Error	Last_SQL_Error
 |Waiting for source to send event	10.0.0.5	repl	3306	Yes	Yes	0		45		
+|kelola:slave:done
+|kelola:slave:done
 |kelola:sizes
 |kelola:sizes
 |name	bytes

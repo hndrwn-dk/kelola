@@ -23,7 +23,9 @@ import 'service_catalog.dart';
 /// where empty is an answer end with a `SHOW ERRORS` table; an `Error` row
 /// there makes the section an error, never an empty result. Each PostgreSQL
 /// section ends with its done row `kelola:<section>:done`; a section
-/// without one failed, and is an error.
+/// without one failed, and is an error. MySQL's `slave` fallback ends with
+/// one too: without it, empty replica answers are not read as "not a
+/// replica".
 
 const _maxRowsPerSection = 500;
 const _maxLineLength = 8192;
@@ -130,7 +132,7 @@ DbLens _parse(
       final leg = legRaw == 'plain' ? DbAccess.plain : DbAccess.sudo;
       return pg
           ? _postgres(sections, done, id, now, unitState, leg)
-          : _mysql(sections, id, now, unitState, leg);
+          : _mysql(sections, done, id, now, unitState, leg);
     default:
       return DbLens(
         id: id,
@@ -235,6 +237,7 @@ String _mysqlUnescape(String s) {
 
 DbLens _mysql(
   Map<String, List<String>> sections,
+  Set<String> done,
   ServiceId id,
   DateTime now,
   String? unitState,
@@ -346,6 +349,10 @@ DbLens _mysql(
     // "not a replica". One failing alone is an old or new server lacking
     // that spelling; the other answered.
     errors[DbLensSection.replication] = dbReplicationDenied;
+  } else if (!done.contains('slave')) {
+    // No done row: the fallback may not have finished, so an empty answer
+    // is no proof this is not a replica.
+    errors[DbLensSection.replication] = dbNotRead;
   }
 
   final sizesRows = _mysqlRows(sections, 'sizes');

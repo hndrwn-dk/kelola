@@ -70,6 +70,9 @@ const List<({String section, String sql})> mysqlLensStatements = [
   (section: 'replica', sql: mysqlShowErrors),
   (section: 'slave', sql: 'SHOW SLAVE STATUS'),
   (section: 'slave', sql: mysqlShowErrors),
+  // The fallback ran to its end: without this row an empty SLAVE answer
+  // (a cut stream) never reads as "not a replica".
+  (section: 'slave', sql: "SELECT 'kelola:slave:done' $mysqlMarkerFrom"),
   (
     section: 'sizes',
     sql:
