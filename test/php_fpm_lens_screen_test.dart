@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -661,6 +662,44 @@ void main() {
       expect(
         find.text('ERROR: failed to open configuration file'),
         findsOneWidget,
+      );
+      await dispose(tester);
+    });
+
+    testWidgets('pull to refresh after a failed reload test drops the old '
+        'failure box', (tester) async {
+      pool.lensFor = (_) => _lens();
+      pool.reloadStdout =
+          '@init=systemd\n---TEST---\n'
+          '|ERROR: failed to open configuration file\n@rc=78\n';
+      pool.reloadExit = 3;
+      await pumpLens(tester);
+      await tester.ensureVisible(reloadRow());
+      await tester.tap(reloadRow());
+      await frames(tester, 6);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(MutateConfirmDialog),
+          matching: find.text('reload'),
+        ),
+      );
+      await frames(tester, 12);
+      expect(
+        find.text('Config test failed. Nothing was reloaded.'),
+        findsOneWidget,
+      );
+      final indicator = tester.state<RefreshIndicatorState>(
+        find.byType(RefreshIndicator),
+      );
+      unawaited(indicator.show());
+      await frames(tester, 12);
+      expect(
+        find.text('Config test failed. Nothing was reloaded.'),
+        findsNothing,
+      );
+      expect(
+        find.text('ERROR: failed to open configuration file'),
+        findsNothing,
       );
       await dispose(tester);
     });

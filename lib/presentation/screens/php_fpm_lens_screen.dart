@@ -251,6 +251,7 @@ class _PhpFpmLensScreenState extends ConsumerState<PhpFpmLensScreen> {
       _busy = true;
       _error = null;
       _reloadOutput = '';
+      _testFailedOutput = null;
     });
     try {
       final repo = ref.read(hostRepositoryProvider);
