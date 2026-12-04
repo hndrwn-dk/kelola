@@ -71,11 +71,14 @@ class ServiceDetectProbe extends Probe<ServiceDetection> {
       '[ -f "\$p" ] && [ -x "\$p" ] && '
       'echo "\${p##*/} \$p"; done | head -n 4';
 
+  // Keyed by the full path, as the binaries are: the version always comes
+  // from the executable the service is paired with, even when two
+  // directories hold the same name.
   static const _phpFpmVersionLine =
       'for p in $_phpFpmGlob; do $_phpFpmNameGuard'
       '[ -f "\$p" ] && [ -x "\$p" ] && '
       '{ v=\$("\$p" -v 2>/dev/null | head -1); '
-      "printf 'phpFpm:%s %s\\n' \"\${p##*/}\" \"\$v\"; }; "
+      "printf 'phpFpm:%s %s\\n' \"\$p\" \"\$v\"; }; "
       'done | head -n 4';
 
   List<String> _unitsLines(InitSystem init) {

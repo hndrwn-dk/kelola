@@ -206,8 +206,8 @@ void main() {
         'php7.4-fpm.service inactive dead\n'
             'php8.3-fpm.service active running',
         'php-fpm7.4 /usr/sbin/php-fpm7.4\nphp-fpm8.3 /usr/sbin/php-fpm8.3',
-        'phpFpm:php-fpm7.4 PHP 7.4.33 (fpm-fcgi) (built: x)\n'
-            'phpFpm:php-fpm8.3 PHP 8.3.6 (fpm-fcgi) (built: x)',
+        'phpFpm:/usr/sbin/php-fpm7.4 PHP 7.4.33 (fpm-fcgi) (built: x)\n'
+            'phpFpm:/usr/sbin/php-fpm8.3 PHP 8.3.6 (fpm-fcgi) (built: x)',
       );
       final s = _find(d, ServiceId.phpFpm)!;
       expect(s.state, ServiceState.running);
@@ -223,7 +223,7 @@ void main() {
       final d = parse(
         'php-fpm.service active running',
         'php-fpm /usr/sbin/php-fpm',
-        'phpFpm:php-fpm PHP 8.2.20 (fpm-fcgi)',
+        'phpFpm:/usr/sbin/php-fpm PHP 8.2.20 (fpm-fcgi)',
       );
       final s = _find(d, ServiceId.phpFpm)!;
       expect(s.unit, 'php-fpm.service');
@@ -234,7 +234,7 @@ void main() {
       final d = parse(
         ' php-fpm83                         [  started  ]',
         'php-fpm83 /usr/sbin/php-fpm83',
-        'phpFpm:php-fpm83 PHP 8.3.12 (fpm-fcgi)',
+        'phpFpm:/usr/sbin/php-fpm83 PHP 8.3.12 (fpm-fcgi)',
       );
       final s = _find(d, ServiceId.phpFpm)!;
       expect(s.state, ServiceState.running);
@@ -257,7 +257,7 @@ void main() {
             'php-fpm-exporter.service active running\n'
             'php-fpm.service inactive dead',
         'php-fpm /usr/sbin/php-fpm',
-        'phpFpm:php-fpm PHP 8.2.20 (fpm-fcgi)',
+        'phpFpm:/usr/sbin/php-fpm PHP 8.2.20 (fpm-fcgi)',
       );
       final s = _find(d, ServiceId.phpFpm)!;
       expect(s.state, ServiceState.stopped);
@@ -280,15 +280,33 @@ void main() {
       final d = parse(
         'php7.4-fpm.service active running',
         'php-fpm7.4 /usr/sbin/php-fpm7.4\nphp-fpm8.3 /usr/sbin/php-fpm8.3',
-        'phpFpm:php-fpm7.4 \nphpFpm:php-fpm8.3 PHP 8.3.6 (fpm-fcgi)',
+        'phpFpm:/usr/sbin/php-fpm7.4 \n'
+            'phpFpm:/usr/sbin/php-fpm8.3 PHP 8.3.6 (fpm-fcgi)',
       );
       expect(_find(d, ServiceId.phpFpm)!.version, isNull);
       final e = parse(
         'php8.3-fpm.service active running',
         'php-fpm7.4 /usr/sbin/php-fpm7.4\nphp-fpm8.3 /usr/sbin/php-fpm8.3',
-        'phpFpm:php-fpm7.4 \nphpFpm:php-fpm8.3 PHP 8.3.6 (fpm-fcgi)',
+        'phpFpm:/usr/sbin/php-fpm7.4 \n'
+            'phpFpm:/usr/sbin/php-fpm8.3 PHP 8.3.6 (fpm-fcgi)',
       );
       expect(_find(e, ServiceId.phpFpm)!.version, '8.3.6');
+    });
+
+    test('the version comes from the same executable as the path', () {
+      // `command -v` finds /usr/local/sbin/php-fpm first; the glob lists
+      // /usr/sbin/php-fpm first. Each version line names its own path.
+      final d = parse(
+        'php-fpm.service active running',
+        'php-fpm /usr/local/sbin/php-fpm\n'
+            'php-fpm /usr/sbin/php-fpm\n'
+            'php-fpm /usr/local/sbin/php-fpm',
+        'phpFpm:/usr/sbin/php-fpm PHP 8.1.2 (fpm-fcgi)\n'
+            'phpFpm:/usr/local/sbin/php-fpm PHP 8.3.6 (fpm-fcgi)',
+      );
+      final s = _find(d, ServiceId.phpFpm)!;
+      expect(s.binaries['php-fpm'], '/usr/local/sbin/php-fpm');
+      expect(s.version, '8.3.6');
     });
 
     test('probe command guards names and prints whole lines', () {
@@ -296,7 +314,8 @@ void main() {
         HostFacts.undiscovered.copyWith(init: InitSystem.systemd),
       );
       expect(cmd, contains('php-fpm|php-fpm[0-9]*) ;; *) continue ;; esac'));
-      expect(cmd, contains(r"printf 'phpFpm:%s %s\n'"));
+      // Keyed by the full path, as the binaries are.
+      expect(cmd, contains(r'''printf 'phpFpm:%s %s\n' "$p" "$v"'''));
     });
 
     test('probe command lists the fpm binaries and their versions', () {

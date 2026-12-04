@@ -328,14 +328,14 @@ String? _versionFor(
 }
 
 /// `PHP 8.3.6 (fpm-fcgi)` from the version line of the binary paired with
-/// the unit (`phpFpm:<binary name> <line>`).
+/// the unit (`phpFpm:<binary path> <line>`): the same executable whose name
+/// and path the service carries.
 String? _phpFpmVersion(DetectedService s, Map<String, String> versions) {
   final path = phpFpmBinaryFor(s);
   if (path == null) {
     return null;
   }
-  final name = path.substring(path.lastIndexOf('/') + 1);
-  return _extract(versions['phpFpm:$name'], RegExp(r'PHP (\d+\.\d+\.\d+)'));
+  return _extract(versions['phpFpm:$path'], RegExp(r'PHP (\d+\.\d+\.\d+)'));
 }
 
 String? _dbVersion(String? line) =>
