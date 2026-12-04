@@ -25,6 +25,7 @@ import 'package:kelola/domain/probes/sudo_flavor_probe.dart';
 import 'package:kelola/domain/probes/sudoers_install_probe.dart';
 import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/db_lens_sql.dart';
+import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
 import 'package:kelola/domain/services/lens_memo.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
@@ -548,6 +549,16 @@ void main() {
       expect(find.byTooltip('Copy'), findsWidgets);
       expect(find.text(dbSetupNotes(ServiceId.mariadb)), findsOneWidget);
       expect(find.widgetWithText(ServiceRow, dbEnableSudoLabel), findsOneWidget);
+      // One exact line per client call, all in kelola-web.
+      final enable = tester.widget<ServiceRow>(
+        find.widgetWithText(ServiceRow, dbEnableSudoLabel),
+      );
+      expect(
+        enable.detail,
+        'Adds ${mysqlLensCalls.length} exact read-only lines, one per '
+        'client call, in kelola-web.',
+      );
+      expect(enable.meta, kelolaSudoersPath);
       expect(find.widgetWithText(ServiceRow, dbTryAgainLabel), findsOneWidget);
       expect(find.text(dbSudoRsCopy), findsNothing);
       // Nothing about sessions or sizes is shown without access.

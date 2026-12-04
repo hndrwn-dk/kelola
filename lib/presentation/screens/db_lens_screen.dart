@@ -10,6 +10,7 @@ import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/probes/host_facts_probe.dart';
 import 'package:kelola/domain/probes/sudo_flavor_probe.dart';
 import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/db_lens_sql.dart';
 import 'package:kelola/domain/services/lens_memo.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
@@ -505,6 +506,9 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
             flavor: flavor,
           );
     final canEnable = lines != null && lines.isNotEmpty;
+    // One exact line per client call of the lens.
+    final callCount =
+        (id == ServiceId.postgres ? postgresLensCalls : mysqlLensCalls).length;
     final classicMissing =
         mayHelp &&
         host != null &&
@@ -547,7 +551,9 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
           risk: RiskLevel.mutate,
           name: dbEnableSudoLabel,
           meta: kelolaSudoersPath,
-          detail: 'Adds an exact read-only line for this lens.',
+          detail:
+              'Adds $callCount exact read-only lines, one per client call, '
+              'in kelola-web.',
           onTap: _busy ? null : _enableSudo,
         ),
         const SizedBox(height: 6),
