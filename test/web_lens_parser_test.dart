@@ -725,6 +725,28 @@ void main() {
   });
 
   group('WebLensProbe command', () {
+    test('a non-web id runs nothing and reads as every section in error', () {
+      for (final id in [
+        ServiceId.phpFpm,
+        ServiceId.mariadb,
+        ServiceId.mysql,
+        ServiceId.postgres,
+      ]) {
+        for (final container in [null, 'web']) {
+          final p = WebLensProbe(
+            id: id,
+            binaries: const {'nginx': '/usr/sbin/nginx'},
+            container: container,
+          );
+          expect(p.command(ubuntu), 'echo @refused=unsupported\nexit 2',
+              reason: '$id $container');
+          final l = p.parse('@refused=unsupported\n', '', 2);
+          expect(l.sectionErrors.keys.toSet(), WebLensSection.values.toSet(),
+              reason: '$id');
+        }
+      }
+    });
+
     test(
       'marks a config test that ran through sudo -n, never a refused one',
       () {

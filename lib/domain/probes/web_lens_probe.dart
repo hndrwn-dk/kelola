@@ -167,7 +167,9 @@ class WebLensProbe extends Probe<WebLens> {
     this.container,
   });
 
-  /// [ServiceId.nginx] or [ServiceId.apache]; anything else reads as nginx.
+  /// [ServiceId.nginx] or [ServiceId.apache]. Any other id is refused: the
+  /// command runs nothing (`@refused=unsupported`) and every section reads
+  /// as an error.
   final ServiceId id;
 
   /// M52c: the Docker container that runs the service, as detected. Used
@@ -215,6 +217,9 @@ class WebLensProbe extends Probe<WebLens> {
 
   @override
   String command(HostFacts facts) {
+    if (id != ServiceId.nginx && id != ServiceId.apache) {
+      return 'echo @refused=unsupported\nexit 2';
+    }
     if (container != null) return _containerCommand();
     final bin = _bin(webConfigTestBinaryNames(id));
     final logs = _apache
