@@ -157,8 +157,11 @@ class DbLensProbe extends Probe<DbLens> {
   @override
   RiskLevel get risk => RiskLevel.read;
 
+  /// Room for every client run of the sudo leg: plain call 1, then each
+  /// call under sudo, each with its own 5 s connect timeout. A timeout
+  /// drops the whole read.
   @override
-  Duration get timeout => const Duration(seconds: 20);
+  Duration get timeout => const Duration(seconds: 40);
 
   @override
   String command(HostFacts facts) {

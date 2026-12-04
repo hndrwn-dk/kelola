@@ -177,7 +177,7 @@ enum WebGrantLineKind {
 /// - MariaDB / MySQL: `<client> <args>` as root for each of
 ///   `dbClientCalls(sudo: true)`; PostgreSQL:
 ///   `ALL=(postgres) NOPASSWD: <psql> <args>` for each. One line per call
-///   ([webDbGrantCommands] drops a call over [sudoersArgsMax]). The
+///   ([webDbGrantCommands]: none if any call is over [sudoersArgsMax]). The
 ///   client is the one `DbLensProbe` runs ([dbLensClient]); the argv is
 ///   escaped with [sudoersEscapeArgs]. Only when [flavor] is [ClassicSudo]
 ///   (Decision 2: sudo-rs is not yet known to match an escaped argument
@@ -336,10 +336,11 @@ List<_Entry> _webGrantEntries({
 }
 
 /// The sudoers command of each database lens call in [calls] (the argv
-/// after `sudo -n`, client first), escaped with [sudoersEscapeArgs]. A call
-/// whose escaped argument text is longer than [max] gets no line (sudo-rs
-/// refuses the whole file over one long token); the other calls keep
-/// theirs. Empty when any call holds text sudoers cannot match exactly.
+/// after `sudo -n`, client first), escaped with [sudoersEscapeArgs]. All or
+/// nothing: empty when any call's escaped argument text is longer than
+/// [max] (sudo-rs refuses the whole file over one long token, and a sudo
+/// leg missing a call would read only part of the lens), or holds text
+/// sudoers cannot match exactly.
 List<String> webDbGrantCommands(
   List<List<String>> calls, {
   int max = sudoersArgsMax,
@@ -347,11 +348,10 @@ List<String> webDbGrantCommands(
   final out = <String>[];
   try {
     for (final argv in calls) {
-      final cmd = sudoersEscapeArgs(argv);
       if (argv.length < 2 || sudoersEscapeArgs(argv.sublist(1)).length > max) {
-        continue;
+        return const [];
       }
-      out.add(cmd);
+      out.add(sudoersEscapeArgs(argv));
     }
   } on ArgumentError {
     // A SQL constant sudoers cannot hold exactly: no line at all.

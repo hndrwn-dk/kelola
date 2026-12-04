@@ -305,11 +305,11 @@ void main() {
   });
 
   group('DbLensProbe', () {
-    test('read, no sudo flag, 20 s, audit titles', () {
+    test('read, no sudo flag, 40 s (every client call), audit titles', () {
       const p = DbLensProbe(id: ServiceId.mariadb, binaries: {}, allowSudo: true);
       expect(p.risk, RiskLevel.read);
       expect(p.needsSudo, isFalse);
-      expect(p.timeout, const Duration(seconds: 20));
+      expect(p.timeout, const Duration(seconds: 40));
       expect(p.auditTitle, 'Read MariaDB');
       expect(
         const DbLensProbe(id: ServiceId.mysql, binaries: {}, allowSudo: false)
@@ -506,8 +506,8 @@ FAKE_ROOT=1 exec "$@"
           exe(client, '''#!/bin/sh
 case "\$*" in *kelola:version*) n=1 ;; *kelola:sizes*) n=3 ;; *) n=2 ;; esac
 printf '%s\n' "\$@" > "\$D/argv\$n\${FAKE_ROOT:+.root}"
-[ "\$CLIENT_MODE" = firstonly ] && [ \$n != 1 ] && { echo "ERROR 2013 (HY000): Lost connection" >&2; exit 1; }
-if [ "\$CLIENT_MODE" = ok ] || [ "\$CLIENT_MODE" = firstonly ] || { [ "\$CLIENT_MODE" = rootonly ] && [ -n "\$FAKE_ROOT" ]; }; then
+{ [ "\$CLIENT_MODE" = firstonly ] || [ "\$CLIENT_MODE" = rootfirst ]; } && [ \$n != 1 ] && { echo "ERROR 2013 (HY000): Lost connection" >&2; exit 1; }
+if [ "\$CLIENT_MODE" = ok ] || [ "\$CLIENT_MODE" = firstonly ] || { { [ "\$CLIENT_MODE" = rootonly ] || [ "\$CLIENT_MODE" = rootfirst ]; } && [ -n "\$FAKE_ROOT" ]; }; then
   case \$n in 1) printf '$first' ;; 3) printf '$last' ;; esac
   exit 0
 fi
@@ -585,10 +585,41 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         expect(l.leg, DbAccess.plain);
         expect(l.version, '10.11.6-MariaDB');
         expect(l.sizes, isEmpty);
+        // The calls that failed are section errors, never empty results.
+        for (final s in [
+          DbLensSection.sessions,
+          DbLensSection.replication,
+          DbLensSection.sizes,
+        ]) {
+          expect(l.sectionErrors[s], dbNotRead, reason: '$s');
+        }
         expect(argv(2), isNotNull);
         expect(argv(3), isNotNull);
         for (final n in [1, 2, 3]) {
           expect(argv(n, root: true), isNull);
+        }
+      });
+
+      test('sudo leg: later calls failing are section errors, not empty '
+          'results', () async {
+        for (final id in [ServiceId.mysql, ServiceId.postgres]) {
+          final l = await run(id, client: 'rootfirst');
+          expect(l.leg, DbAccess.sudo, reason: '$id');
+          expect(l.sizes, isEmpty, reason: '$id');
+          expect(l.sessions, isEmpty, reason: '$id');
+          for (final s in [
+            DbLensSection.sessions,
+            DbLensSection.replication,
+            DbLensSection.sizes,
+          ]) {
+            expect(l.sectionErrors[s], dbNotRead, reason: '$id $s');
+          }
+          expect(argv(2, root: true), isNotNull, reason: '$id');
+          expect(argv(3, root: true), isNotNull, reason: '$id');
+          expect(argv(2), isNull, reason: '$id');
+          for (final f in dir.listSync().whereType<File>()) {
+            if (f.path.contains('argv')) f.deleteSync();
+          }
         }
       });
 

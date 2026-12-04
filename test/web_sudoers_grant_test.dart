@@ -4465,7 +4465,7 @@ cp "\$src" "\$dst"''');
       }
     });
 
-    test('a database line over sudoersArgsMax is dropped', () {
+    test('one database line over sudoersArgsMax drops all of that engine', () {
       final calls = [
         ['/usr/bin/psql', '-c', 'SELECT 1'],
         ['/usr/bin/psql', '-c', 'SELECT ${'x' * 40}'],
@@ -4477,15 +4477,24 @@ cp "\$src" "\$dst"''');
       expect(webDbGrantCommands(calls), [
         for (final a in calls) sudoersEscapeArgs(a),
       ]);
+      // All or nothing: one call over the cap, no line for any call.
+      expect(webDbGrantCommands(calls, max: args(calls[1]).length), [
+        for (final a in calls) sudoersEscapeArgs(a),
+      ]);
       expect(
-        webDbGrantCommands(calls, max: args(calls[2]).length),
-        [sudoersEscapeArgs(calls[0]), sudoersEscapeArgs(calls[2])],
-      );
-      expect(
-        webDbGrantCommands(calls, max: args(calls[2]).length - 1),
-        [sudoersEscapeArgs(calls[0])],
+        webDbGrantCommands(calls, max: args(calls[1]).length - 1),
+        isEmpty,
       );
       expect(webDbGrantCommands(calls, max: 5), isEmpty);
+      expect(
+        webGrantLines(
+          user: 'hendr',
+          id: ServiceId.postgres,
+          binaries: const {'psql': '/usr/bin/psql'},
+          flavor: classic,
+        ),
+        hasLength(postgresLensCalls.length),
+      );
       // An argv sudoers cannot hold exactly: no line for any call.
       expect(
         webDbGrantCommands([
