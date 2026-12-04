@@ -917,7 +917,8 @@ void main() {
         final es = <String>[];
         for (final my in calls) {
           final e = my[my.indexOf('-e') + 1];
-          expect(my.last, e);
+          // `--force` last: the client clears it at its first `-e`.
+          expect(my.sublist(my.indexOf('-e') + 2), ['--force']);
           expect(my.where((a) => a == '-e'), hasLength(1));
           // The sudo leg reads no option files; the plain leg keeps them.
           expect(my.contains('--no-defaults'), sudo);

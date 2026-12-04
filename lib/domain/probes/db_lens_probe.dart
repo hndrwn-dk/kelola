@@ -40,7 +40,8 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// MySQL: one `-e` per call holding its sections' statements, each section
 /// preceded by its marker row `SELECT 'kelola:<section>' FROM
 /// information_schema.ENGINES LIMIT 1` ([mysqlMarkerSql]), joined with
-/// `; `. `--force` keeps going past a statement the server lacks; `-B`
+/// `; `. `--force` keeps going past a statement the server lacks; it comes
+/// after `-e`, since the client clears that setting at its first `-e`. `-B`
 /// escapes line breaks. `--skip-raw`, `--column-names` and
 /// `--skip-vertical` override an option file that would break that escaping
 /// or the header-mapped parse.
@@ -59,7 +60,6 @@ List<List<String>> dbClientCalls(
       [
         client,
         if (sudo) ...['--no-defaults', '--local-infile=0'],
-        '--force',
         '-B',
         '--skip-raw',
         '--column-names',
@@ -67,6 +67,7 @@ List<List<String>> dbClientCalls(
         '--connect-timeout=5',
         '-e',
         _mysqlScript(sections),
+        '--force',
       ],
   ],
   DbEngine.postgres => [

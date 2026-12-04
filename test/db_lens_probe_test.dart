@@ -141,7 +141,6 @@ void main() {
     List<String> mysqlHead(String client, {required bool sudo}) => [
       client,
       if (sudo) ...['--no-defaults', '--local-infile=0'],
-      '--force',
       '-B',
       '--skip-raw',
       '--column-names',
@@ -149,6 +148,9 @@ void main() {
       '--connect-timeout=5',
       '-e',
     ];
+
+    /// The `-e` text of a MySQL call.
+    String sql(List<String> argv) => argv[argv.indexOf('-e') + 1];
 
     String mysqlScript(List<String> sections) {
       final parts = <String>[];
@@ -198,12 +200,13 @@ void main() {
           expect(calls[i], [
             ...mysqlHead('/usr/bin/mariadb', sudo: sudo),
             mysqlScript(mysqlLensCalls[i]),
+            '--force',
           ]);
         }
       }
       final calls =
           dbClientCalls(DbEngine.mysqlFamily, 'mysql', sudo: false);
-      expect(calls[0].last, [
+      expect(sql(calls[0]), [
         mysqlMarkerSql('version'),
         'SELECT VERSION()',
         mysqlMarkerSql('status'),
@@ -211,14 +214,14 @@ void main() {
         mysqlMarkerSql('vars'),
         mysqlLensStatements[2].sql,
       ].join('; '));
-      expect(calls[1].last, endsWith(
+      expect(sql(calls[1]), endsWith(
         "${mysqlMarkerSql('slave')}; SHOW SLAVE STATUS; SHOW ERRORS",
       ));
-      expect(calls[2].last, startsWith(mysqlMarkerSql('sizes')));
-      expect(calls[2].last, endsWith('; SHOW ERRORS'));
+      expect(sql(calls[2]), startsWith(mysqlMarkerSql('sizes')));
+      expect(sql(calls[2]), endsWith('; SHOW ERRORS'));
       for (final s in {for (final e in mysqlLensStatements) e.section}) {
         expect(
-          [for (final c in calls) "SELECT 'kelola:$s'".allMatches(c.last).length]
+          [for (final c in calls) "SELECT 'kelola:$s'".allMatches(sql(c)).length]
               .fold<int>(0, (a, b) => a + b),
           1,
           reason: s,
@@ -250,6 +253,38 @@ void main() {
             '--local-infile=0',
             ...plain[i].skip(1),
           ]);
+        }
+      }
+    });
+
+    test('MySQL: every call keeps going past a failing statement', () {
+      // The client's own option handling (client/mysql.cc, MariaDB and
+      // MySQL): `--force` sets ignore-errors, the first `-e` clears it.
+      bool keepsGoing(List<String> argv) {
+        var ignore = false;
+        var sawE = false;
+        for (var i = 1; i < argv.length; i++) {
+          final a = argv[i];
+          if (a == '--force' || a == '-f') {
+            ignore = true;
+          } else if (a == '-e') {
+            if (!sawE) ignore = false;
+            sawE = true;
+            i++;
+          }
+        }
+        return ignore;
+      }
+
+      for (final sudo in [false, true]) {
+        for (final client in ['/usr/bin/mariadb', 'mysql']) {
+          for (final argv in dbClientCalls(
+            DbEngine.mysqlFamily,
+            client,
+            sudo: sudo,
+          )) {
+            expect(keepsGoing(argv), isTrue, reason: argv.join(' '));
+          }
         }
       }
     });

@@ -4388,7 +4388,7 @@ cp "\$src" "\$dst"''');
           l,
           startsWith(
             '$_prefix/usr/bin/mysql --no-defaults '
-            r'--local-infile\=0 --force ',
+            r'--local-infile\=0 -B ',
           ),
         );
       }
