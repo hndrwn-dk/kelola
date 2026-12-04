@@ -76,6 +76,38 @@ void main() {
     }
   });
 
+  test('refuses a word starting with - inside a multi-word argument', () {
+    for (final bad in [
+      'SELECT 1 -x',
+      'SELECT 1 -e x',
+      'x -1',
+      'a --b c',
+    ]) {
+      expect(
+        () => sudoersEscapeArgs(['/usr/bin/mysql', '-e', bad]),
+        throwsArgumentError,
+        reason: bad,
+      );
+    }
+  });
+
+  test('allows a bare - word, and a - inside a word', () {
+    for (final ok in [
+      'SELECT 2 - 1',
+      'a -',
+      'SELECT now()-query_start',
+      'x-y z',
+    ]) {
+      expect(
+        sudoersEscapeArgs(['/usr/bin/mysql', '-e', ok]),
+        isNotEmpty,
+        reason: ok,
+      );
+    }
+    // A single-word argument may still be an option.
+    expect(sudoersEscapeArgs(['/usr/bin/mysql', '-B', '-e', 'x']), isNotEmpty);
+  });
+
   test('every pinned database argv passes, and unescapes back to the argv', () {
     for (final (engine, client) in [
       (DbEngine.mysqlFamily, '/usr/bin/mysql'),

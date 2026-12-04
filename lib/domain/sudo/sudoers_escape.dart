@@ -35,8 +35,10 @@ final _refused = RegExp(r'[*?\[\]!#"^$\x00-\x1f\x7f]');
 /// Throws [ArgumentError] when an element is empty, holds any of
 /// `* ? [ ] ^ $ ! # "` or a control character, starts or ends with a space,
 /// or holds two spaces in a row (sudoers collapses unescaped whitespace runs,
-/// so the rule would never match), or when a token starts with `--` and is
-/// not one of [sudoersFixedLongFlags].
+/// so the rule would never match), when a token starts with `--` and is
+/// not one of [sudoersFixedLongFlags], or when an element of several
+/// space-separated words holds a word starting with `-` other than a bare
+/// `-`.
 String sudoersEscapeArgs(List<String> argv) {
   if (argv.isEmpty) throw ArgumentError.value(argv, 'argv', 'empty');
   for (final a in argv) {
@@ -47,9 +49,15 @@ String sudoersEscapeArgs(List<String> argv) {
     if (a.startsWith(' ') || a.endsWith(' ') || a.contains('  ')) {
       throw ArgumentError.value(a, 'argv', 'whitespace sudoers would collapse');
     }
-    for (final t in a.split(' ')) {
+    final words = a.split(' ');
+    for (final t in words) {
       if (t.startsWith('--') && !sudoersFixedLongFlags.contains(t)) {
         throw ArgumentError.value(a, 'argv', 'unexpected long option');
+      }
+      // Inside a multi-word argument (SQL text) no word may look like an
+      // option; a bare `-` (subtraction) may.
+      if (words.length > 1 && t.startsWith('-') && t != '-') {
+        throw ArgumentError.value(a, 'argv', 'option-like word');
       }
     }
   }
