@@ -46,8 +46,11 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// `--skip-vertical` override an option file that would break that escaping
 /// or the header-mapped parse.
 ///
-/// PostgreSQL: a `-c` marker row before every statement's `-c`. No
-/// `ON_ERROR_STOP`, so one failing statement is a section error only. The
+/// PostgreSQL: a `-c` marker row before every statement's `-c`, and after
+/// it a done row `kelola:<section>:done`, the two inside `BEGIN` ... `END`:
+/// a failed statement aborts that transaction, so its done row never
+/// prints. No `ON_ERROR_STOP`, so psql goes on, and one failing statement
+/// is a section error only. The
 /// connection string is one element with single spaces (sudoers-exact).
 /// `-P pager=off` keeps output on stdout whatever the terminal.
 List<List<String>> dbClientCalls(
@@ -89,7 +92,13 @@ List<List<String>> dbClientCalls(
               '-c',
               "SELECT 'kelola:${s.section}'",
               '-c',
+              'BEGIN',
+              '-c',
               s.sql,
+              '-c',
+              "SELECT 'kelola:${s.section}:done'",
+              '-c',
+              'END',
             ],
       ],
   ],

@@ -1,17 +1,25 @@
 @leg=plain
 |kelola:version
 |15.8 (Ubuntu 15.8-0ubuntu0.23.10.1)
+|kelola:version:done
 |kelola:start
 |1800
+|kelola:start:done
 |kelola:conns
 |7|100
+|kelola:conns:done
 |kelola:activity
+|kelola:activity:done
 |kelola:replication
 |0|
+|kelola:replication:done
 |kelola:recovery
 |t|320|0
+|kelola:recovery:done
 |kelola:sizes
 |shop_prod|5368709120
 |postgres|7631663
+|kelola:sizes:done
 |kelola:dbstat
 |1200|800|0
+|kelola:dbstat:done

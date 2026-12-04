@@ -950,7 +950,23 @@ void main() {
       for (final s in pg) {
         expect(cs, contains(s));
       }
-      expect(cs.where((c) => !c.startsWith("SELECT 'kelola:")), hasLength(pg.length));
+      // Besides markers and done rows, only the pinned SQL and the BEGIN /
+      // END pair around each statement (its done row shares the
+      // transaction).
+      final rest = cs.where((c) => !c.startsWith("SELECT 'kelola:")).toList();
+      expect(rest.where((c) => c == 'BEGIN'), hasLength(pg.length));
+      expect(rest.where((c) => c == 'END'), hasLength(pg.length));
+      expect(
+        rest.where((c) => c != 'BEGIN' && c != 'END'),
+        hasLength(pg.length),
+      );
+      expect(cs.where((c) => c.startsWith("SELECT 'kelola:")).toList(), [
+        for (final sections in postgresLensCalls)
+          for (final section in sections) ...[
+            "SELECT 'kelola:$section'",
+            "SELECT 'kelola:$section:done'",
+          ],
+      ]);
     });
 
     test('every database rule stays within sudoersArgsMax', () {

@@ -333,6 +333,74 @@ void main() {
     });
   });
 
+  group('PostgreSQL: a failed statement is a section error, never empty',
+      () {
+    // psql goes on past a failing -c; the statement and its done row share
+    // a transaction, so a missing done row means the statement failed.
+    String drop(String out, String section) =>
+        out.replaceFirst('|kelola:$section:done\n', '');
+
+    test('no done row: the section is an error, its rows are not read', () {
+      final full = fixture('pg_lens.txt').replaceAll('\r\n', '\n');
+      for (final (section, key) in [
+        ('activity', DbLensSection.sessions),
+        ('sizes', DbLensSection.sizes),
+        ('dbstat', DbLensSection.cache),
+        ('recovery', DbLensSection.replication),
+        ('conns', DbLensSection.connections),
+        ('version', DbLensSection.version),
+      ]) {
+        final lens = parse(drop(full, section), id: ServiceId.postgres);
+        expect(lens.sectionErrors[key], dbNotAvailable, reason: section);
+        // The other sections of the same call still parse.
+        expect(lens.sectionErrors, hasLength(1), reason: section);
+      }
+      final noActivity = parse(
+        drop(full, 'activity'),
+        id: ServiceId.postgres,
+      );
+      expect(noActivity.sessions, isEmpty);
+      expect(noActivity.sizes, isNotEmpty);
+    });
+
+    test('a failed sessions read in the middle of a call: rows after it '
+        'still parse', () {
+      final out = [
+        '@leg=plain',
+        '|kelola:version',
+        '|16.4',
+        '|kelola:version:done',
+        '|kelola:activity',
+        '|kelola:replication',
+        '|1|0',
+        '|kelola:replication:done',
+      ].join('\n');
+      final lens = parse(out, id: ServiceId.postgres);
+      expect(lens.sectionErrors[DbLensSection.sessions], dbNotAvailable);
+      expect(lens.downstreamReplicas, 1);
+    });
+
+    test('a done row with no rows is a true empty result', () {
+      final lens = parse(
+        fixture('pg_standby_lens.txt'),
+        id: ServiceId.postgres,
+      );
+      expect(lens.sessions, isEmpty);
+      expect(lens.sectionErrors, isEmpty);
+    });
+
+    test('a done row of another section does not end this one', () {
+      final out = [
+        '@leg=plain',
+        '|kelola:version',
+        '|16.4',
+        '|kelola:sizes:done',
+      ].join('\n');
+      final lens = parse(out, id: ServiceId.postgres);
+      expect(lens.sectionErrors[DbLensSection.version], dbNotAvailable);
+    });
+  });
+
   group('access', () {
     test('both legs failing: denied, every section needs access', () {
       for (final leg in ['denied', 'nosudo']) {
@@ -410,20 +478,26 @@ void main() {
         '@leg=plain',
         '|kelola:version',
         '|16.4',
+        '|kelola:version:done',
         '|kelola:activity',
         '|1|u|d|active|5|SELECT 1 |kelola:sizes',
         // A newline already turned into a space by translate().
         '|2|u|d|active|5|SELECT 2  kelola:sizes',
         '|3|u|d|active|5|x|kelola:sizes|evil|99999',
         '|4|u|d|active|5|${'A' * 10240}',
+        '|kelola:activity:done',
         '|kelola:replication',
         '|0|',
+        '|kelola:replication:done',
         '|kelola:recovery',
         '|f||0',
+        '|kelola:recovery:done',
         '|kelola:sizes',
         '|real|10',
+        '|kelola:sizes:done',
         '|kelola:dbstat',
         '|1|1|0',
+        '|kelola:dbstat:done',
       ].join('\n');
       final lens = parse(out, id: ServiceId.postgres);
       expect(lens.sessions, hasLength(4));

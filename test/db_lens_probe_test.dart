@@ -336,7 +336,8 @@ void main() {
       }
     });
 
-    test('PostgreSQL: a marker -c before every statement, per call', () {
+    test('PostgreSQL: a marker -c before every statement, then the '
+        'statement and its done row in one transaction, per call', () {
       final calls = dbClientCalls(DbEngine.postgres, 'psql', sudo: false);
       expect(calls, hasLength(postgresLensCalls.length));
       for (var i = 0; i < calls.length; i++) {
@@ -358,7 +359,13 @@ void main() {
                 '-c',
                 "SELECT 'kelola:${s.section}'",
                 '-c',
+                'BEGIN',
+                '-c',
                 s.sql,
+                '-c',
+                "SELECT 'kelola:${s.section}:done'",
+                '-c',
+                'END',
               ],
         ]);
         expect(calls[i].contains('ON_ERROR_STOP=1'), isFalse);
@@ -566,7 +573,11 @@ FAKE_ROOT=1 exec "$@"
             r'kelola:version\nkelola:version\nVERSION()\n10.11.6-MariaDB\n',
             r'kelola:sizes\nkelola:sizes\nname\tbytes\nappdb\t12345\n',
           ),
-          ('psql', r'kelola:version\n16.4\n', r'kelola:sizes\nappdb|12345\n'),
+          (
+            'psql',
+            r'kelola:version\n16.4\nkelola:version:done\n',
+            r'kelola:sizes\nappdb|12345\nkelola:sizes:done\n',
+          ),
         ]) {
           exe(client, '''#!/bin/sh
 case "\$*" in *kelola:version*) n=1 ;; *kelola:sizes*) n=3 ;; *) n=2 ;; esac

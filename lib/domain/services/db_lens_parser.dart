@@ -21,7 +21,9 @@ import 'service_catalog.dart';
 /// each marker twice (header and row); the repeat is skipped. A marker seen
 /// again later ends that section instead of reopening it. MySQL sections
 /// where empty is an answer end with a `SHOW ERRORS` table; an `Error` row
-/// there makes the section an error, never an empty result.
+/// there makes the section an error, never an empty result. Each PostgreSQL
+/// section ends with its done row `kelola:<section>:done`; a section
+/// without one failed, and is an error.
 
 const _maxRowsPerSection = 500;
 const _maxLineLength = 8192;
@@ -67,12 +69,19 @@ DbLens _parse(
 
   String? legRaw;
   final sections = <String, List<String>>{};
+  final done = <String>{};
   List<String>? cur;
   String? curName;
   for (final raw in stdout.split('\n')) {
     var line = raw.endsWith('\r') ? raw.substring(0, raw.length - 1) : raw;
     if (line.startsWith('|')) {
       line = line.substring(1);
+      if (curName != null && line == 'kelola:$curName:done') {
+        done.add(curName);
+        cur = null;
+        curName = null;
+        continue;
+      }
       if (line.startsWith('kelola:') && names.contains(line.substring(7))) {
         final name = line.substring(7);
         // MySQL -B: the column header repeats the marker.
@@ -120,7 +129,7 @@ DbLens _parse(
     case 'plain' || 'sudo':
       final leg = legRaw == 'plain' ? DbAccess.plain : DbAccess.sudo;
       return pg
-          ? _postgres(sections, id, now, unitState, leg)
+          ? _postgres(sections, done, id, now, unitState, leg)
           : _mysql(sections, id, now, unitState, leg);
     default:
       return DbLens(
@@ -402,14 +411,32 @@ List<List<String>>? _pgRows(
   return rows;
 }
 
+/// The lens section each PostgreSQL section feeds, where a failure shows.
+const _pgSectionOf = {
+  'version': DbLensSection.version,
+  'conns': DbLensSection.connections,
+  'activity': DbLensSection.sessions,
+  'recovery': DbLensSection.replication,
+  'sizes': DbLensSection.sizes,
+  'dbstat': DbLensSection.cache,
+};
+
 DbLens _postgres(
-  Map<String, List<String>> sections,
+  Map<String, List<String>> printed,
+  Set<String> done,
   ServiceId id,
   DateTime now,
   String? unitState,
   DbAccess leg,
 ) {
   final errors = <DbLensSection, String>{};
+  // Only a section whose done row arrived is read: the statement and that
+  // row share a transaction, so without it the statement failed (psql goes
+  // on to the next -c), and its rows, if any, mean nothing.
+  final sections = {
+    for (final e in printed.entries)
+      if (done.contains(e.key)) e.key: e.value,
+  };
 
   final versionLines = sections['version'];
   final version = _text(versionLines?.firstOrNull, 200);
@@ -487,6 +514,13 @@ DbLens _postgres(
   final miss = _count(stat?[1]);
   if (hit == null || miss == null) {
     errors[DbLensSection.cache] = statRows == null ? dbNotRead : dbNotAvailable;
+  }
+
+  for (final name in printed.keys) {
+    if (done.contains(name)) continue;
+    if (_pgSectionOf[name] case final section?) {
+      errors[section] = dbNotAvailable;
+    }
   }
 
   return DbLens(
