@@ -300,10 +300,10 @@ bool _isPoolName(String s) =>
     s.codeUnits.every((c) => c >= 0x20 && c != 0x7f);
 
 /// A `ps` row in either shape the probe prints: procps
-/// `<pid> <ppid> <etimes> <rss> <args>`, or BusyBox `<pid> <ppid> <rss>
-/// <args>`, whose rss past 9999 kB reads `32m` or `1.5g` (kB scaled by 1024
-/// per step). Args always start with `php-fpm:` (the probe filters on it),
-/// so the shapes never overlap.
+/// `<pid> <ppid> <etimes> <rss> <args>`, or BusyBox
+/// `<pid> <ppid> <rss> <args>`, whose rss past 9999 kB reads `32m` or
+/// `1.5g` (kB scaled by 1024 per step). Args always start with `php-fpm:`
+/// (the probe filters on it), so the shapes never overlap.
 ({int pid, int ppid, int rss, String args})? _proc(String line) {
   final m = RegExp(
     r'^\s*(\d{1,9})\s+(\d{1,9})\s+(\d{1,12})\s+(\d{1,12})\s+(\D.*)$',
