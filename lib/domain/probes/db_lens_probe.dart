@@ -206,15 +206,22 @@ class DbLensProbe extends Probe<DbLens> {
       'case "\$o" in *kelola:version*) echo @leg=plain; out "\$o"'
           '${rest(plain, '')} ;;',
       if (allowSudo) ...[
-        '*) o=\$(${root.first} 2>/dev/null </dev/null)',
+        // Call 1 under sudo runs once: its rows, its stderr and its status
+        // come from that one run, kept apart in files of a private (0700)
+        // directory. The rows alone are printed; stderr only tells a
+        // refusal from a server that said no.
+        '*) o=; e=; r=1; t=\$(mktemp -d 2>/dev/null)',
+        '  if [ -n "\$t" ] && [ -d "\$t" ]; then',
+        '    ${root.first} >"\$t/o" 2>"\$t/e" </dev/null; r=\$?',
+        '    o=\$(cat "\$t/o" 2>/dev/null); e=\$(cat "\$t/e" 2>/dev/null)',
+        '    rm -rf "\$t"',
+        '  fi',
         '  case "\$o" in *kelola:version*) echo @leg=sudo; out "\$o"'
             '${rest(root, '  ')} ;;',
         // No version: sudo refused, or it ran and the server said no. Only
-        // sudo's own lines tell which, so the failed call 1 runs once more
-        // for its stderr alone.
-        '  *) e=\$(${root.first} 2>&1 >/dev/null </dev/null); r=\$?',
+        // sudo's own lines tell which.
         // A host without sudo is told apart (E4): no grant can help there.
-        '    if $dbSudoMissingCondition; then echo @leg=nosudobin; '
+        '  *) if $dbSudoMissingCondition; then echo @leg=nosudobin; '
             'elif ${webSudoRefusedCondition('r', 'e')}; then '
             'echo @leg=nosudo; else echo @leg=denied; fi ;;',
         '  esac ;;',

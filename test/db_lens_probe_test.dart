@@ -454,8 +454,16 @@ void main() {
         for (var i = 0; i < plain.length; i++) {
           expect(c, contains('o=\$("\$C" ${args(plain[i])} 2>/dev/null'),
               reason: '$id call $i');
-          expect(c, contains('$sudoCmd "\$C" ${args(root[i])} 2>'),
-              reason: '$id call $i');
+          // Call 1 keeps its rows and its stderr apart, in a private
+          // directory; the rest drop stderr.
+          expect(
+            c,
+            contains(
+              '$sudoCmd "\$C" ${args(root[i])} '
+              '${i == 0 ? r'>"$t/o" 2>"$t/e"' : '2>/dev/null'}',
+            ),
+            reason: '$id call $i',
+          );
         }
         if (engine == DbEngine.mysqlFamily) {
           expect(
@@ -490,11 +498,15 @@ void main() {
             expect(c.indexOf('"\$C" ${args(p)}', at + 1), -1, reason: '$id');
           }
         }
-        // Call 1 under sudo runs twice (its output, then its stderr alone);
-        // the rest once each, only after the sudo leg is chosen.
+        // Call 1 under sudo runs once: its rows, its stderr (to tell a
+        // refusal) and its status all come from that one run. The rest run
+        // once each, only after the sudo leg is chosen.
+        final sudoCmd =
+            engine == DbEngine.postgres ? 'sudo -n -u postgres' : 'sudo -n';
         expect(
-          '"\$C" ${args(root.first)} 2>'.allMatches(c),
-          hasLength(engine == DbEngine.postgres ? 3 : 2),
+          '$sudoCmd "\$C" ${args(root.first)} '.allMatches(c),
+          hasLength(1),
+          reason: '$id',
         );
         for (final r in root.skip(1)) {
           final at = c.lastIndexOf('"\$C" ${args(r)} 2>');
@@ -566,6 +578,12 @@ void main() {
 [ "$1" = -n ] || { echo "bare sudo" >&2; exit 1; }
 shift
 [ "$SUDO_MODE" = refuse ] && { echo "sudo: a password is required" >&2; exit 1; }
+# Refuses its first run only (a cached credential that just expired, a
+# rule just added): a second run would tell another story.
+if [ "$SUDO_MODE" = refuseonce ] && [ ! -e "$D/sudo_ran" ]; then
+  : > "$D/sudo_ran"
+  echo "sudo: a password is required" >&2; exit 1
+fi
 [ "$1" = -u ] && shift 2
 FAKE_ROOT=1 exec "$@"
 ''');
@@ -590,7 +608,8 @@ FAKE_ROOT=1 exec "$@"
 case "\$*" in *kelola:version*) n=1 ;; *kelola:sizes*) n=3 ;; *) n=2 ;; esac
 printf '%s\n' "\$@" > "\$D/argv\$n\${FAKE_ROOT:+.root}"
 { [ "\$CLIENT_MODE" = firstonly ] || [ "\$CLIENT_MODE" = rootfirst ]; } && [ \$n != 1 ] && { echo "ERROR 2013 (HY000): Lost connection" >&2; exit 1; }
-if [ "\$CLIENT_MODE" = ok ] || [ "\$CLIENT_MODE" = firstonly ] || { { [ "\$CLIENT_MODE" = rootonly ] || [ "\$CLIENT_MODE" = rootfirst ]; } && [ -n "\$FAKE_ROOT" ]; }; then
+[ "\$CLIENT_MODE" = rootwarn ] && [ -n "\$FAKE_ROOT" ] && echo "Warning: a client warning" >&2
+if [ "\$CLIENT_MODE" = ok ] || [ "\$CLIENT_MODE" = firstonly ] || { { [ "\$CLIENT_MODE" = rootonly ] || [ "\$CLIENT_MODE" = rootfirst ] || [ "\$CLIENT_MODE" = rootwarn ]; } && [ -n "\$FAKE_ROOT" ]; }; then
   case \$n in 1) printf '$first' ;; 3) printf '$last' ;; esac
   exit 0
 fi
@@ -599,6 +618,9 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         }
       });
       tearDown(() => dir.deleteSync(recursive: true));
+
+      // The script's stdout of the last [run].
+      var lastOut = '';
 
       Future<DbLens> run(
         ServiceId id, {
@@ -623,6 +645,7 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
           },
         );
         expect(r.exitCode, 0, reason: '${r.stderr}');
+        lastOut = r.stdout as String;
         return DbLensProbe(
           id: id,
           binaries: const {},
@@ -746,6 +769,25 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         expect(l.sudoRefused, isTrue);
         expect(argv(2), isNull);
         expect(argv(2, root: true), isNull);
+      });
+
+      test('sudo refused once: told from that same run, never a second',
+          () async {
+        final l = await run(
+          ServiceId.mysql,
+          client: 'rootonly',
+          sudo: 'refuseonce',
+        );
+        expect(l.leg, DbAccess.denied);
+        expect(l.sudoRefused, isTrue);
+        expect(argv(1, root: true), isNull);
+      });
+
+      test('sudo leg: stderr of call 1 never reaches the rows', () async {
+        final l = await run(ServiceId.mysql, client: 'rootwarn');
+        expect(l.leg, DbAccess.sudo);
+        expect(l.version, '10.11.6-MariaDB');
+        expect(lastOut, isNot(contains('Warning')));
       });
 
       test('sudo refused: denied (nosudo)', () async {
