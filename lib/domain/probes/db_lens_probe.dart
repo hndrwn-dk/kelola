@@ -48,6 +48,7 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// PostgreSQL: a `-c` marker row before every statement's `-c`. No
 /// `ON_ERROR_STOP`, so one failing statement is a section error only. The
 /// connection string is one element with single spaces (sudoers-exact).
+/// `-P pager=off` keeps output on stdout whatever the terminal.
 List<List<String>> dbClientCalls(
   DbEngine e,
   String client, {
@@ -76,6 +77,8 @@ List<List<String>> dbClientCalls(
         '-A',
         '-t',
         '-q',
+        '-P',
+        'pager=off',
         '-d',
         'dbname=postgres connect_timeout=5',
         for (final section in sections)

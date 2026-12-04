@@ -265,6 +265,17 @@ void main() {
       }
     });
 
+    test('PostgreSQL: every call turns the pager off', () {
+      for (final sudo in [true, false]) {
+        for (final c in dbClientCalls(DbEngine.postgres, 'psql', sudo: sudo)) {
+          final p = c.indexOf('-P');
+          expect(p, greaterThan(0));
+          expect(c[p + 1], 'pager=off');
+          expect(c.indexOf('-P'), lessThan(c.indexOf('-c')));
+        }
+      }
+    });
+
     test('MySQL markers read a table, so they clear stale diagnostics', () {
       expect(
         mysqlMarkerSql('slave'),
@@ -293,16 +304,18 @@ void main() {
       final calls = dbClientCalls(DbEngine.postgres, 'psql', sudo: false);
       expect(calls, hasLength(postgresLensCalls.length));
       for (var i = 0; i < calls.length; i++) {
-        expect(calls[i].take(7), [
+        expect(calls[i].take(9), [
           'psql',
           '-X',
           '-A',
           '-t',
           '-q',
+          '-P',
+          'pager=off',
           '-d',
           'dbname=postgres connect_timeout=5',
         ]);
-        expect(calls[i].skip(7).toList(), [
+        expect(calls[i].skip(9).toList(), [
           for (final section in postgresLensCalls[i])
             for (final s in postgresLensStatements)
               if (s.section == section) ...[

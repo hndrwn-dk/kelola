@@ -4452,6 +4452,13 @@ cp "\$src" "\$dst"''');
       expect(lines, hasLength(postgresLensCalls.length));
       for (final l in lines) {
         expect(l, isNot(contains('(root)')));
+        expect(
+          l,
+          startsWith(
+            r'hendr ALL=(postgres) NOPASSWD: /usr/bin/psql -X -A -t -q '
+            r'-P pager\=off -d ',
+          ),
+        );
       }
     });
 
