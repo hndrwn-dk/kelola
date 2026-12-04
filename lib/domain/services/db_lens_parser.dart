@@ -296,32 +296,36 @@ DbLens _mysql(
 
   final replicaRows = _mysqlRows(sections, 'replica');
   final slaveRows = _mysqlRows(sections, 'slave');
-  final repRow = (replicaRows?.isNotEmpty ?? false)
-      ? replicaRows!.first
+  // One row per channel (multi-source replication): the replica is as
+  // stopped as its worst channel and as late as its latest.
+  final repRows = (replicaRows?.isNotEmpty ?? false)
+      ? replicaRows!
       : (slaveRows?.isNotEmpty ?? false)
-      ? slaveRows!.first
+      ? slaveRows!
       : null;
   DbReplica? replica;
-  if (repRow != null) {
-    bool? yes(String a, String b) {
-      final v = repRow[a] ?? repRow[b];
-      return v == null ? null : v == 'Yes';
+  if (repRows != null) {
+    bool? running(String a, String b) {
+      bool? all;
+      for (final r in repRows) {
+        if (!r.containsKey(a) && !r.containsKey(b)) continue;
+        final v = (r[a] ?? r[b]) == 'Yes';
+        all = (all ?? true) && v;
+      }
+      return all;
     }
 
-    final hasIo =
-        repRow.containsKey('replica_io_running') ||
-        repRow.containsKey('slave_io_running');
-    final hasSql =
-        repRow.containsKey('replica_sql_running') ||
-        repRow.containsKey('slave_sql_running');
+    int? lag;
+    for (final r in repRows) {
+      final v = _count(
+        r['seconds_behind_source'] ?? r['seconds_behind_master'],
+      );
+      if (v != null && (lag == null || v > lag)) lag = v;
+    }
     replica = DbReplica(
-      ioRunning: hasIo ? (yes('replica_io_running', 'slave_io_running') ?? false) : null,
-      sqlRunning: hasSql
-          ? (yes('replica_sql_running', 'slave_sql_running') ?? false)
-          : null,
-      lagSeconds: _count(
-        repRow['seconds_behind_source'] ?? repRow['seconds_behind_master'],
-      ),
+      ioRunning: running('replica_io_running', 'slave_io_running'),
+      sqlRunning: running('replica_sql_running', 'slave_sql_running'),
+      lagSeconds: lag,
     );
   } else if (slaveRows == null) {
     // The stream ended before the fallback ran: whether this is a replica

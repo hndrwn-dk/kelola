@@ -117,6 +117,48 @@ void main() {
     });
   });
 
+  group('multi-source replication: every channel is read', () {
+    const t = '\t';
+    String out(List<String> rows, {String section = 'replica'}) => [
+      '@leg=plain',
+      '|kelola:version',
+      '|kelola:version',
+      '|VERSION()',
+      '|10.11.6-MariaDB',
+      '|kelola:$section',
+      '|kelola:$section',
+      '|Connection_name${t}Slave_IO_Running${t}Slave_SQL_Running$t'
+          'Seconds_Behind_Master',
+      ...rows,
+      if (section == 'replica') ...['|kelola:slave', '|kelola:slave'],
+      '|kelola:sizes',
+      '|kelola:sizes',
+    ].join('\n');
+
+    test('a stopped second channel makes the replica stopped', () {
+      for (final section in ['replica', 'slave']) {
+        final r = parse(
+          out([
+            '|a${t}Yes${t}Yes${t}2',
+            '|b${t}No${t}Yes${t}NULL',
+          ], section: section),
+        ).replica!;
+        expect(r.ioRunning, isFalse, reason: section);
+        expect(r.sqlRunning, isTrue, reason: section);
+        expect(r.lagSeconds, 2, reason: section);
+      }
+    });
+
+    test('the highest lag of the channels', () {
+      final r = parse(
+        out(['|a${t}Yes${t}Yes${t}4', '|b${t}Yes${t}Yes${t}900']),
+      ).replica!;
+      expect(r.ioRunning, isTrue);
+      expect(r.sqlRunning, isTrue);
+      expect(r.lagSeconds, 900);
+    });
+  });
+
   group('MySQL failed statements are section errors, never empty', () {
     const t = '\t';
     const err = '|Level${t}Code${t}Message';
