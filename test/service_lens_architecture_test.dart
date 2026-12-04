@@ -921,8 +921,9 @@ void main() {
           expect(my.sublist(my.indexOf('-e') + 2), ['--force']);
           expect(my.where((a) => a == '-e'), hasLength(1));
           // The sudo leg reads no option files; the plain leg keeps them.
+          // Neither loads a local file.
           expect(my.contains('--no-defaults'), sudo);
-          expect(my.contains('--local-infile=0'), sudo);
+          expect(my.contains('--local-infile=0'), isTrue);
           if (sudo) expect(my.sublist(1, 3), ['--no-defaults', '--local-infile=0']);
           es.add(e);
         }

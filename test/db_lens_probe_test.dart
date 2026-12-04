@@ -140,7 +140,8 @@ void main() {
   group('dbClientCalls', () {
     List<String> mysqlHead(String client, {required bool sudo}) => [
       client,
-      if (sudo) ...['--no-defaults', '--local-infile=0'],
+      if (sudo) '--no-defaults',
+      '--local-infile=0',
       '-B',
       '--skip-raw',
       '--column-names',
@@ -231,7 +232,8 @@ void main() {
 
     test('MySQL sudo leg: --no-defaults first then --local-infile=0 in every '
         'call, so root reads no option files and loads no local files; '
-        'the plain leg keeps the login config', () {
+        'the plain leg keeps the login config and loads no local files '
+        'either', () {
       for (final client in ['/usr/bin/mariadb', '/usr/bin/mysql', 'mysql']) {
         final plain =
             dbClientCalls(DbEngine.mysqlFamily, client, sudo: false);
@@ -246,11 +248,10 @@ void main() {
           expect(root[i].where((a) => a == '--no-defaults'), hasLength(1));
           expect(root[i].where((a) => a == '--local-infile=0'), hasLength(1));
           expect(plain[i], isNot(contains('--no-defaults')), reason: client);
-          expect(plain[i], isNot(contains('--local-infile=0')), reason: client);
+          expect(plain[i].take(2), [client, '--local-infile=0']);
           expect(root[i], [
             plain[i].first,
             '--no-defaults',
-            '--local-infile=0',
             ...plain[i].skip(1),
           ]);
         }
@@ -698,7 +699,7 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         // Only call 1 runs plain; the rest run only on the chosen leg.
         expect(argv(1), plain.first);
         expect(argv(1), isNot(contains('--no-defaults')));
-        expect(argv(1), isNot(contains('--local-infile=0')));
+        expect(argv(1)!.first, '--local-infile=0');
         expect(argv(2), isNull);
         expect(argv(3), isNull);
         for (var i = 0; i < root.length; i++) {
