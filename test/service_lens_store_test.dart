@@ -127,6 +127,23 @@ void main() {
       modPhpReadAt: DateTime.utc(2026, 11, 5, 8),
     );
 
+    test('the memo is written whole through a temp file, then renamed '
+        'over the old one', () async {
+      // A temp file left by an interrupted write is replaced, never read.
+      final tmp = File('${memoFile.path}.tmp')..writeAsStringSync('{"h1":');
+      memoFile.writeAsStringSync('{}');
+      await ServiceLensStore(
+        file,
+        memoFile: memoFile,
+      ).updateMemo('h1', (_) => sample());
+      expect(tmp.existsSync(), isFalse);
+      final back = await ServiceLensStore(
+        file,
+        memoFile: memoFile,
+      ).readMemo('h1');
+      expect(back?.apacheModPhp, isTrue);
+    });
+
     test('round-trips through the file', () async {
       await ServiceLensStore(
         file,

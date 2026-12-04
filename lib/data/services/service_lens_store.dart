@@ -118,9 +118,13 @@ class ServiceLensStore {
       return;
     }
     await file.parent.create(recursive: true);
-    await file.writeAsString(
+    // Whole or not at all: a write cut short leaves the old memo in place.
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(
       jsonEncode({for (final e in all.entries) e.key: e.value.toJson()}),
+      flush: true,
     );
+    await tmp.rename(file.path);
   }
 
   Future<Map<String, LensMemo>> _loadMemos() async {
