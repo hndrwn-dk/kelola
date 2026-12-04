@@ -36,8 +36,8 @@ String _clean({
   String conftest = '@rc=0',
   String pools = '@file=/etc/php/8.3/fpm/pool.d/www.conf\n|[www]\n'
       '|pm = dynamic\n|pm.max_children = 5',
-  String procs = '@read=ok\n|  10  100  2000 php-fpm: master process (x)\n'
-      '|  11  100  1000 php-fpm: pool www',
+  String procs = '@read=ok\n|  10  1  100  2000 php-fpm: master process (x)\n'
+      '|  11  10  100  1000 php-fpm: pool www',
   String log = '@path=/var/log/php8.3-fpm.log\n@read=ok\n'
       '|[02-Dec-2026 08:00:00] NOTICE: ready to handle connections',
 }) =>
@@ -202,15 +202,15 @@ void main() {
 
   test('procs: procps and BusyBox shapes read the same workers', () {
     final procps = _parse(_clean(
-      procs: '@read=ok\n|  10  100  2000 php-fpm: master process (x)\n'
-          '|  11  100  1000 php-fpm: pool www\n'
-          '|  12  90  1500 php-fpm: pool www',
+      procs: '@read=ok\n|  10  1  100  2000 php-fpm: master process (x)\n'
+          '|  11  10  100  1000 php-fpm: pool www\n'
+          '|  12  10  90  1500 php-fpm: pool www',
     ));
     // BusyBox: no uptime column; rss past 9999 kB is scaled (`32m`).
     final busybox = _parse(_clean(
-      procs: '@read=ok\n|   10  2000 php-fpm: master process (x)\n'
-          '|   11  1000 php-fpm: pool www\n'
-          '|   12  1500 php-fpm: pool www',
+      procs: '@read=ok\n|   10  1  2000 php-fpm: master process (x)\n'
+          '|   11  10  1000 php-fpm: pool www\n'
+          '|   12  10  1500 php-fpm: pool www',
     ));
     for (final l in [procps, busybox]) {
       expect(l.sectionErrors.keys, isNot(contains(PhpFpmSection.procs)));
@@ -219,21 +219,69 @@ void main() {
       expect(l.pools.single.rssKb, 2500);
     }
     final scaled = _parse(_clean(
-      procs: '@read=ok\n|   10  32m php-fpm: master process (x)\n'
-          '|   11  32m php-fpm: pool www\n'
-          '|   12  1.5g php-fpm: pool www\n'
-          '|   13 9999 php-fpm: pool www',
+      procs: '@read=ok\n|   10  1  32m php-fpm: master process (x)\n'
+          '|   11  10  32m php-fpm: pool www\n'
+          '|   12  10  1.5g php-fpm: pool www\n'
+          '|   13  10 9999 php-fpm: pool www',
     ));
     expect(scaled.masterPid, 10);
     expect(scaled.pools.single.workers, 3);
     expect(scaled.pools.single.rssKb, 32 * 1024 + 1572864 + 9999);
   });
 
+  test('procs: two PHP-FPM versions with the same pool name: only the '
+      "selected version's master and its own workers", () {
+    const conf = '/etc/php/8.3/fpm/php-fpm.conf';
+    const other = '/etc/php/7.4/fpm/php-fpm.conf';
+    for (final (masters, workers) in [
+      // procps: pid ppid etimes rss args.
+      (
+        '|  20  1  100  2000 php-fpm: master process ($other)\n'
+            '|  10  1  100  2000 php-fpm: master process ($conf)\n',
+        '|  21  20  100  7000 php-fpm: pool www\n'
+            '|  22  20  100  7000 php-fpm: pool www\n'
+            '|  23  20  100  7000 php-fpm: pool www\n'
+            '|  11  10  100  1000 php-fpm: pool www\n'
+            '|  12  10  90  1500 php-fpm: pool www',
+      ),
+      // BusyBox: pid ppid rss args.
+      (
+        '|  20  1  2000 php-fpm: master process ($other)\n'
+            '|  10  1  2000 php-fpm: master process ($conf)\n',
+        '|  21  20  7000 php-fpm: pool www\n'
+            '|  22  20  7000 php-fpm: pool www\n'
+            '|  23  20  7000 php-fpm: pool www\n'
+            '|  11  10  1000 php-fpm: pool www\n'
+            '|  12  10  1500 php-fpm: pool www',
+      ),
+    ]) {
+      final l = _parse(_clean(procs: '@read=ok\n@conf=$conf\n$masters$workers'));
+      expect(l.sectionErrors.keys, isNot(contains(PhpFpmSection.procs)));
+      expect(l.masterPid, 10);
+      expect(l.pools.single.workers, 2);
+      expect(l.pools.single.rssKb, 2500);
+    }
+  });
+
+  test('procs: two masters, neither the selected config: workers unknown, '
+      'never summed', () {
+    final l = _parse(_clean(
+      procs: '@read=ok\n@conf=/etc/php/8.3/fpm/php-fpm.conf\n'
+          '|  20  1  100  2000 php-fpm: master process (/a.conf)\n'
+          '|  30  1  100  2000 php-fpm: master process (/b.conf)\n'
+          '|  21  20  100  7000 php-fpm: pool www\n'
+          '|  31  30  100  7000 php-fpm: pool www',
+    ));
+    expect(l.masterPid, isNull);
+    expect(l.pools.single.workers, isNull);
+    expect(l.sectionErrors.keys, contains(PhpFpmSection.procs));
+  });
+
   test('procs: junk rows in either shape are skipped', () {
     final l = _parse(_clean(
-      procs: '@read=ok\n|PID   RSS  COMMAND\n|  11  12x php-fpm: pool www\n'
-          '|  11  100 99 99 php-fpm: pool www\n|1234567890 1 php-fpm: pool www\n'
-          '|   12  100 php-fpm: pool www',
+      procs: '@read=ok\n|PID  PPID  RSS  COMMAND\n|  11  1  12x php-fpm: pool www\n'
+          '|  11  1  100 99 99 php-fpm: pool www\n|1234567890 1 1 php-fpm: pool www\n'
+          '|   12  1  100 php-fpm: pool www',
     ));
     expect(l.pools.single.workers, 1);
     expect(l.pools.single.rssKb, 100);

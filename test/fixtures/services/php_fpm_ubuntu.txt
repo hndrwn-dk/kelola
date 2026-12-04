@@ -18,10 +18,11 @@
 |pm.max_spare_servers = 3
 ---PROCS---
 @read=ok
-|    812   86400  22104 php-fpm: master process (/etc/php/8.3/fpm/php-fpm.conf)
-|    901   86000  14120 php-fpm: pool www
-|    902   86000  13980 php-fpm: pool www
-|    903    3600  12800 php-fpm: pool www
+@conf=/etc/php/8.3/fpm/php-fpm.conf
+|    812      1   86400  22104 php-fpm: master process (/etc/php/8.3/fpm/php-fpm.conf)
+|    901    812   86000  14120 php-fpm: pool www
+|    902    812   86000  13980 php-fpm: pool www
+|    903    812    3600  12800 php-fpm: pool www
 ---ERRLOG---
 @path=/var/log/php8.3-fpm.log
 @stat=root root 600

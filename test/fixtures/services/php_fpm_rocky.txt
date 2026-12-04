@@ -26,12 +26,13 @@
 |slowlog = /var/log/php-fpm/www-slow.log
 ---PROCS---
 @read=ok
-|    700  172800  18200 php-fpm: master process (/etc/php-fpm.conf)
-|    741  172700  10240 php-fpm: pool www
-|    742  172700  10300 php-fpm: pool www
-|    743  172700  10100 php-fpm: pool www
-|    744  172700  10050 php-fpm: pool www
-|    745  172700  10400 php-fpm: pool www
+@conf=/etc/php-fpm.conf
+|    700      1  172800  18200 php-fpm: master process (/etc/php-fpm.conf)
+|    741    700  172700  10240 php-fpm: pool www
+|    742    700  172700  10300 php-fpm: pool www
+|    743    700  172700  10100 php-fpm: pool www
+|    744    700  172700  10050 php-fpm: pool www
+|    745    700  172700  10400 php-fpm: pool www
 ---ERRLOG---
 @path=/var/log/php-fpm/error.log
 @read=ok

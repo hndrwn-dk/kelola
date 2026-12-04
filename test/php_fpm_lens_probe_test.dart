@@ -162,19 +162,27 @@ void main() {
       );
     });
 
-    test('ps columns and filter', () {
+    test('ps columns (with the parent pid) and filter', () {
       final c = probe.command(_apt);
-      expect(c, contains('ps -eo pid=,etimes=,rss=,args= 2>/dev/null) && [ -n "\$p" ]'));
-      expect(c, contains('php-fpm:'));
+      expect(c, contains('ps -eo pid=,ppid=,etimes=,rss=,args= 2>/dev/null) && [ -n "\$p" ]'));
+      expect(c, contains(r'''awk '$5 == "php-fpm:" && ($6 == "master" || $6 == "pool")' '''));
+    });
+
+    test('PROCS names the selected main config, constant and quoted', () {
+      final c = probe.command(_apt);
+      final procs = c.indexOf('echo ---PROCS---');
+      final conf = c.indexOf("echo @conf='/etc/php/8.3/fpm/php-fpm.conf'");
+      expect(conf, greaterThan(procs));
+      expect(conf, lessThan(c.indexOf('---ERRLOG---')));
     });
 
     test('ps falls back to the BusyBox columns, header dropped', () {
       final c = probe.command(_apt);
-      final full = c.indexOf('ps -eo pid=,etimes=,rss=,args=');
-      final bb = c.indexOf('elif p=\$(ps -e -o pid,rss,args 2>/dev/null) && [ -n "\$p" ]');
+      final full = c.indexOf('ps -eo pid=,ppid=,etimes=,rss=,args=');
+      final bb = c.indexOf('elif p=\$(ps -e -o pid,ppid,rss,args 2>/dev/null) && [ -n "\$p" ]');
       expect(bb, greaterThan(full));
       expect(bb, lessThan(c.indexOf('---ERRLOG---')));
-      expect(c, contains(r'''awk 'NR > 1 && $3 == "php-fpm:" && ($4 == "master" || $4 == "pool")' '''));
+      expect(c, contains(r'''awk 'NR > 1 && $4 == "php-fpm:" && ($5 == "master" || $5 == "pool")' '''));
     });
 
     test('error_log: the last global one wins, read at END', () {

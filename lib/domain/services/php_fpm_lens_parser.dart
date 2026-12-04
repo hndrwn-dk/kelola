@@ -140,16 +140,34 @@ PhpFpmLens parsePhpFpmLens(
 
   // PROCS
   final pr = sections[PhpFpmSection.procs];
-  final procsOk = pr?.meta('read') == 'ok';
+  var procsOk = pr?.meta('read') == 'ok';
   int? masterPid;
   final workers = <String, ({int n, int rss})>{};
   if (procsOk) {
+    final rows = <({int pid, int ppid, int rss, String args})>[];
     for (final l in pr!.data) {
-      final p = _proc(l);
-      if (p == null) continue;
-      if (p.args.startsWith('php-fpm: master process')) {
-        masterPid ??= p.pid;
-      } else if (p.args.startsWith('php-fpm: pool ')) {
+      if (_proc(l) case final p?) rows.add(p);
+    }
+    // The master started with this lens's main config (`@conf`), else the
+    // only master. Several masters and none of them this one's (another
+    // PHP-FPM version): its workers cannot be told apart, so unknown.
+    final masters = [
+      for (final p in rows)
+        if (p.args.startsWith('php-fpm: master process')) p,
+    ];
+    final conf = pr.meta('conf');
+    final own = conf == null ? null : 'php-fpm: master process ($conf)';
+    final master =
+        masters.where((p) => p.args == own).firstOrNull ??
+        (masters.length == 1 ? masters.single : null);
+    if (master == null && masters.length > 1) {
+      procsOk = false;
+    } else {
+      masterPid = master?.pid;
+      for (final p in rows) {
+        if (!p.args.startsWith('php-fpm: pool ')) continue;
+        // Only the chosen master's own workers.
+        if (master != null && p.ppid != master.pid) continue;
         final name = p.args.substring(14).trim();
         if (!_isPoolName(name)) continue;
         final w = workers[name] ?? (n: 0, rss: 0);
@@ -157,7 +175,8 @@ PhpFpmLens parsePhpFpmLens(
         workers[name] = (n: w.n + 1, rss: w.rss + p.rss);
       }
     }
-  } else {
+  }
+  if (!procsOk) {
     errors[PhpFpmSection.procs] = 'Could not read the PHP-FPM processes';
   }
 
@@ -281,24 +300,27 @@ bool _isPoolName(String s) =>
     s.codeUnits.every((c) => c >= 0x20 && c != 0x7f);
 
 /// A `ps` row in either shape the probe prints: procps
-/// `<pid> <etimes> <rss> <args>`, or BusyBox `<pid> <rss> <args>`, whose rss
-/// past 9999 kB reads `32m` or `1.5g` (kB scaled by 1024 per step). Args
-/// always start with `php-fpm:` (the probe filters on it), so the shapes
-/// never overlap.
-({int pid, int rss, String args})? _proc(String line) {
-  final m = RegExp(r'^\s*(\d{1,9})\s+(\d{1,12})\s+(\d{1,12})\s+(.+)$')
-      .firstMatch(line);
+/// `<pid> <ppid> <etimes> <rss> <args>`, or BusyBox `<pid> <ppid> <rss>
+/// <args>`, whose rss past 9999 kB reads `32m` or `1.5g` (kB scaled by 1024
+/// per step). Args always start with `php-fpm:` (the probe filters on it),
+/// so the shapes never overlap.
+({int pid, int ppid, int rss, String args})? _proc(String line) {
+  final m = RegExp(
+    r'^\s*(\d{1,9})\s+(\d{1,9})\s+(\d{1,12})\s+(\d{1,12})\s+(\D.*)$',
+  ).firstMatch(line);
   if (m != null) {
     return (
       pid: int.parse(m.group(1)!),
-      rss: int.parse(m.group(3)!),
-      args: m.group(4)!.trim(),
+      ppid: int.parse(m.group(2)!),
+      rss: int.parse(m.group(4)!),
+      args: m.group(5)!.trim(),
     );
   }
-  final b = RegExp(r'^\s*(\d{1,9})\s+(\d{1,6}(?:\.\d)?)([mgt]?)\s+(\D.*)$')
-      .firstMatch(line);
+  final b = RegExp(
+    r'^\s*(\d{1,9})\s+(\d{1,9})\s+(\d{1,6}(?:\.\d)?)([mgt]?)\s+(\D.*)$',
+  ).firstMatch(line);
   if (b == null) return null;
-  final scale = switch (b.group(3)) {
+  final scale = switch (b.group(4)) {
     'm' => 1 << 10,
     'g' => 1 << 20,
     't' => 1 << 30,
@@ -306,8 +328,9 @@ bool _isPoolName(String s) =>
   };
   return (
     pid: int.parse(b.group(1)!),
-    rss: (double.parse(b.group(2)!) * scale).round(),
-    args: b.group(4)!.trim(),
+    ppid: int.parse(b.group(2)!),
+    rss: (double.parse(b.group(3)!) * scale).round(),
+    args: b.group(5)!.trim(),
   );
 }
 
