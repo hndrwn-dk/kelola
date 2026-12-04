@@ -31,8 +31,10 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// The first call reads `version` and alone decides the leg.
 ///
 /// MySQL's sudo leg starts with `--no-defaults` (it must be the first
-/// option), so the client run as root reads no option files and uses only
-/// its built-in defaults. Both legs then pass `--local-infile=0`, so the
+/// option), so the client run as root skips the option files (`my.cnf`,
+/// `~/.my.cnf` and the like). Oracle MySQL's client still reads its login
+/// path file (`.mylogin.cnf`) with `--no-defaults`; MariaDB has none. Both
+/// legs then pass `--local-infile=0`, so the
 /// client loads no local file whatever the server asks. The plain leg keeps
 /// reading the login's own client config (`~/.my.cnf`). PostgreSQL's argv
 /// is the same for both legs (`-X` already skips `psqlrc`).
