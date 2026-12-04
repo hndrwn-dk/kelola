@@ -140,7 +140,7 @@ void main() {
   group('dbClientCalls', () {
     List<String> mysqlHead(String client, {required bool sudo}) => [
       client,
-      if (sudo) '--no-defaults',
+      if (sudo) ...['--no-defaults', '--local-infile=0'],
       '--force',
       '-B',
       '--skip-raw',
@@ -226,18 +226,30 @@ void main() {
       }
     });
 
-    test('MySQL sudo leg: --no-defaults first in every call, so root reads '
-        'no option files; the plain leg keeps the login config', () {
+    test('MySQL sudo leg: --no-defaults first then --local-infile=0 in every '
+        'call, so root reads no option files and loads no local files; '
+        'the plain leg keeps the login config', () {
       for (final client in ['/usr/bin/mariadb', '/usr/bin/mysql', 'mysql']) {
         final plain =
             dbClientCalls(DbEngine.mysqlFamily, client, sudo: false);
         final root = dbClientCalls(DbEngine.mysqlFamily, client, sudo: true);
         expect(root, hasLength(plain.length));
         for (var i = 0; i < root.length; i++) {
-          expect(root[i].take(2), [client, '--no-defaults'], reason: client);
+          expect(
+            root[i].take(3),
+            [client, '--no-defaults', '--local-infile=0'],
+            reason: client,
+          );
           expect(root[i].where((a) => a == '--no-defaults'), hasLength(1));
+          expect(root[i].where((a) => a == '--local-infile=0'), hasLength(1));
           expect(plain[i], isNot(contains('--no-defaults')), reason: client);
-          expect(root[i], [plain[i].first, '--no-defaults', ...plain[i].skip(1)]);
+          expect(plain[i], isNot(contains('--local-infile=0')), reason: client);
+          expect(root[i], [
+            plain[i].first,
+            '--no-defaults',
+            '--local-infile=0',
+            ...plain[i].skip(1),
+          ]);
         }
       }
     });
@@ -249,6 +261,7 @@ void main() {
       );
       for (final c in dbClientCalls(DbEngine.postgres, 'psql', sudo: true)) {
         expect(c, isNot(contains('--no-defaults')));
+        expect(c, isNot(contains('--local-infile=0')));
       }
     });
 
@@ -382,7 +395,10 @@ void main() {
               reason: '$id call $i');
         }
         if (engine == DbEngine.mysqlFamily) {
-          expect(args(root.first), startsWith("'--no-defaults' "));
+          expect(
+            args(root.first),
+            startsWith("'--no-defaults' '--local-infile=0' "),
+          );
           expect(c, isNot(contains('sudo -n "\$C" ${args(plain.first)}')));
         }
         expect(c, contains("C='$client'"));
@@ -634,11 +650,12 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         // Only call 1 runs plain; the rest run only on the chosen leg.
         expect(argv(1), plain.first);
         expect(argv(1), isNot(contains('--no-defaults')));
+        expect(argv(1), isNot(contains('--local-infile=0')));
         expect(argv(2), isNull);
         expect(argv(3), isNull);
         for (var i = 0; i < root.length; i++) {
           expect(argv(i + 1, root: true), root[i]);
-          expect(root[i].first, '--no-defaults');
+          expect(root[i].take(2), ['--no-defaults', '--local-infile=0']);
         }
       });
 

@@ -6,6 +6,7 @@ library;
 /// option smuggled in through a SQL constant.
 const sudoersFixedLongFlags = {
   '--no-defaults',
+  '--local-infile=0',
   '--force',
   '--skip-raw',
   '--column-names',

@@ -4382,6 +4382,16 @@ cp "\$src" "\$dst"''');
         flavor: classic,
       )!;
       expect(g.lines, hasLength(mysqlLensCalls.length));
+      // Root reads no option files and loads no local files.
+      for (final l in g.lines) {
+        expect(
+          l,
+          startsWith(
+            '$_prefix/usr/bin/mysql --no-defaults '
+            r'--local-infile\=0 --force ',
+          ),
+        );
+      }
       expect(g.lineKinds, everyElement(WebGrantLineKind.db));
       expect(g.linePaths, everyElement(isNull));
       expect(g.configTestBinary, isNull);

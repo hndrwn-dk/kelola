@@ -921,7 +921,8 @@ void main() {
           expect(my.where((a) => a == '-e'), hasLength(1));
           // The sudo leg reads no option files; the plain leg keeps them.
           expect(my.contains('--no-defaults'), sudo);
-          if (sudo) expect(my[1], '--no-defaults');
+          expect(my.contains('--local-infile=0'), sudo);
+          if (sudo) expect(my.sublist(1, 3), ['--no-defaults', '--local-infile=0']);
           es.add(e);
         }
         // Every statement in some call; the -e texts hold nothing else.

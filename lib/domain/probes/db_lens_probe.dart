@@ -32,8 +32,9 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 ///
 /// MySQL's sudo leg starts with `--no-defaults` (it must be the first
 /// option), so the client run as root reads no option files and uses only
-/// its built-in defaults. The plain leg keeps reading the login's own client
-/// config (`~/.my.cnf`). PostgreSQL's argv is the same for both legs (`-X`
+/// its built-in defaults, then `--local-infile=0`, so the client loads no
+/// local file whatever the server asks. The plain leg keeps reading the
+/// login's own client config (`~/.my.cnf`). PostgreSQL's argv is the same for both legs (`-X`
 /// already skips `psqlrc`).
 ///
 /// MySQL: one `-e` per call holding its sections' statements, each section
@@ -56,7 +57,7 @@ List<List<String>> dbClientCalls(
     for (final sections in mysqlLensCalls)
       [
         client,
-        if (sudo) '--no-defaults',
+        if (sudo) ...['--no-defaults', '--local-infile=0'],
         '--force',
         '-B',
         '--skip-raw',
