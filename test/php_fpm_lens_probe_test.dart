@@ -10,6 +10,7 @@ import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/php_fpm_lens.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
+import 'package:kelola/domain/units/shell_quote.dart';
 
 HostFacts _facts(PackageManager pkg, {InitSystem init = InitSystem.systemd}) =>
     HostFacts(
@@ -46,6 +47,23 @@ const _both = {
 Iterable<String> _sudoCalls(String c) => RegExp(r'(?<![\w@=-])sudo\b[^\n]*')
     .allMatches(c.replaceAll(webSudoRefusedCondition('r', 'o'), ''))
     .map((m) => m.group(0)!);
+
+/// [script] with its pool globs ([phpFpmPaths]) moved under [root], so a run
+/// reads only the pool files a test puts there, whatever the machine holds.
+String poolGlobsUnder(
+  String script,
+  String root,
+  String? tag,
+  HostFacts facts,
+) {
+  var s = script;
+  for (final g in phpFpmPaths(tag, facts).poolGlobs) {
+    final dir = g.substring(0, g.lastIndexOf('/') + 1);
+    expect(s, contains(shellSingleQuote(dir)));
+    s = s.replaceAll(shellSingleQuote(dir), shellSingleQuote('$root$dir'));
+  }
+  return s;
+}
 
 void main() {
   group('phpFpmPaths', () {
@@ -292,21 +310,44 @@ echo "NOTICE: configuration file x test is successful" >&2
       expect(none.stdout, '');
     });
 
-    test('framing parses; missing pool files are a section error', () async {
+    // The pool globs point into the temp dir: the machine's own pool
+    // files never reach the run.
+    Future<PhpFpmLens> runLens() async {
       final p = PhpFpmLensProbe(
         service: _svc('php8.3-fpm.service', {
           'php-fpm8.3': '${dir.path}/php-fpm8.3',
         }),
       );
+      final facts = _facts(PackageManager.apt, init: InitSystem.unknown);
+      final script = poolGlobsUnder(
+        p.command(facts),
+        '${dir.path}/root',
+        '8.3',
+        facts,
+      );
       final r = await Process.run('sh', [
         '-c',
-        'PATH="${dir.path}:\$PATH"; export PATH\n${p.command(_facts(PackageManager.apt, init: InitSystem.unknown))}',
+        'PATH="${dir.path}:\$PATH"; export PATH\n$script',
       ]);
       expect(r.exitCode, 0, reason: '${r.stderr}');
-      final l = p.parse(r.stdout as String, '', 0);
+      return p.parse(r.stdout as String, '', 0);
+    }
+
+    test('framing parses; missing pool files are a section error', () async {
+      final l = await runLens();
       expect(l.configOk, isTrue);
       expect(l.sectionErrors.keys, contains(PhpFpmSection.pools));
+      expect(l.pools, isEmpty);
       expect(l.toolPaths['tail'], startsWith('/'));
+    });
+
+    test('a pool file the fixture puts in place is the one read', () async {
+      File('${dir.path}/root/etc/php/8.3/fpm/pool.d/www.conf')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('[www]\nlisten = /run/php/x.sock\npm = static\n');
+      final l = await runLens();
+      expect(l.sectionErrors.keys, isNot(contains(PhpFpmSection.pools)));
+      expect(l.pools.map((p) => p.name), ['www']);
     });
   });
 }
