@@ -911,29 +911,6 @@ void main() {
       );
     });
 
-    test('sudo leg heads: Oracle MySQL through env with HOME=/root, '
-        'MariaDB and PostgreSQL direct', () {
-      for (final argv in dbSudoCalls(ServiceId.mysql, '/usr/bin/mysql')) {
-        expect(argv.take(5), [
-          '/usr/bin/env',
-          'HOME=/root',
-          '/usr/bin/mysql',
-          '--no-defaults',
-          '--local-infile=0',
-        ]);
-      }
-      for (final argv in dbSudoCalls(ServiceId.mariadb, '/usr/bin/mariadb')) {
-        expect(argv.take(3), [
-          '/usr/bin/mariadb',
-          '--no-defaults',
-          '--local-infile=0',
-        ]);
-      }
-      for (final argv in dbSudoCalls(ServiceId.postgres, '/usr/bin/psql')) {
-        expect(argv.first, '/usr/bin/psql');
-      }
-    });
-
     test('the client calls carry exactly the pinned SQL', () {
       for (final sudo in [false, true]) {
         final calls =

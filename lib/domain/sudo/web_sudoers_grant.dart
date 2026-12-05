@@ -175,8 +175,7 @@ enum WebGrantLineKind {
 ///   `<php-fpm> -t` and `<tail> -n 200 <error log>`; the tail line only
 ///   with the `-t` line, since both wait for the PHP-FPM config check.
 /// - MariaDB / MySQL: `<client> <args>` as root for each of
-///   `dbSudoCalls` (Oracle MySQL's through `/usr/bin/env HOME=/root`);
-///   PostgreSQL:
+///   `dbClientCalls(sudo: true)`; PostgreSQL:
 ///   `ALL=(postgres) NOPASSWD: <psql> <args>` for each. One line per call
 ///   ([webDbGrantCommands]: none if any call is over [sudoersArgsMax]). The
 ///   client is the one `DbLensProbe` runs ([dbLensClient]); the argv is
@@ -314,12 +313,9 @@ List<_Entry> _webGrantEntries({
       if (client == null || !names.any((n) => isGrantableWebBinary(client, n))) {
         return const [];
       }
-      // MySQL's lines run the client through env ([dbSudoCalls]): that
-      // program must be grantable too.
-      if (id == ServiceId.mysql && !isGrantableWebBinary(dbMysqlEnv, 'env')) {
-        return const [];
-      }
-      final cmds = webDbGrantCommands(dbSudoCalls(id, client));
+      final cmds = webDbGrantCommands(
+        dbClientCalls(dbEngineFor(id), client, sudo: true),
+      );
       if (cmds.isEmpty) return const [];
       if (id == ServiceId.postgres) runAs = 'postgres';
       for (final cmd in cmds) {
@@ -473,23 +469,12 @@ class WebSudoersGrant {
     return cmd.substring(0, cmd.indexOf(' '));
   }
 
-  /// Each distinct binary the lines name, in order: the program, and for a
-  /// line that runs the client through [dbMysqlEnv] the client after it, so
-  /// the host-side trust walk checks both.
+  /// Each distinct binary the lines name, in order.
   List<String> get binaries {
     final out = <String>[];
-    void add(String bin) {
-      if (!out.contains(bin)) out.add(bin);
-    }
-
     for (final l in lines) {
       final bin = _binaryOf(l);
-      add(bin);
-      if (bin == dbMysqlEnv) {
-        const sep = ' NOPASSWD: ';
-        final words = l.substring(l.indexOf(sep) + sep.length).split(' ');
-        if (words.length > 2 && words[1] == r'HOME\=/root') add(words[2]);
-      }
+      if (!out.contains(bin)) out.add(bin);
     }
     return out;
   }

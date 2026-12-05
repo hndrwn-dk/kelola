@@ -6,7 +6,6 @@ import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/facts/enums.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/probes/db_lens_probe.dart';
-import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
 import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/sudo/kelola_sudo_files.dart';
@@ -35,11 +34,6 @@ const _pg = 'hendr ALL=(postgres) NOPASSWD: ';
 /// The M53 database lines, one per client call, as `kelola-web` holds them.
 List<String> _mysqlRules(String client) => [
   for (final a in dbClientCalls(DbEngine.mysqlFamily, client, sudo: true))
-    sudoersEscapeArgs(a),
-];
-/// Oracle MySQL's lines: the client through `/usr/bin/env HOME=/root`.
-final _mysqlEnvRules = [
-  for (final a in dbSudoCalls(ServiceId.mysql, '/usr/bin/mysql'))
     sudoersEscapeArgs(a),
 ];
 final _psqlRules = [
@@ -195,8 +189,6 @@ void main() {
         r: 'Read MariaDB status (metadata only)${_part(i, 3)}',
       for (final (i, r) in _mysqlRules('/usr/bin/mysql').indexed)
         r: 'Read MySQL or MariaDB status (metadata only)${_part(i, 3)}',
-      for (final (i, r) in _mysqlEnvRules.indexed)
-        r: 'Read MySQL status (metadata only)${_part(i, 3)}',
       // E3: a bare command (a listing) does not say who it runs as.
       for (final (i, r) in _psqlRules.indexed)
         r: 'Read PostgreSQL status (metadata only)${_part(i, 3)}',
@@ -240,7 +232,6 @@ void main() {
       for (final cmd in [
         ..._mysqlRules('/usr/bin/mariadb'),
         ..._mysqlRules('/usr/bin/mysql'),
-        ..._mysqlEnvRules,
         ..._psqlRules,
       ]) {
         final plain = sudoersUnescapeArgs(cmd);
@@ -254,14 +245,6 @@ void main() {
         r'/usr/bin/psql -c DROP\ DATABASE\ x',
         '/usr/local/bin/mysql ${_mysqlRules('/usr/bin/mysql').first.substring(15)}',
         '${_mysqlRules('/usr/bin/mysql').first} x',
-        // env counts only with HOME=/root and the MySQL lens argv after it.
-        '/usr/bin/env',
-        '/usr/bin/env HOME=/tmp ${_mysqlRules('/usr/bin/mysql').first}',
-        '/usr/bin/env HOME=/root ${_mysqlRules('/usr/bin/mariadb').first}',
-        '/usr/bin/env HOME=/root ${_psqlRules.first}',
-        '/usr/bin/env HOME=/root /usr/bin/mysql -e SELECT 1',
-        '/usr/local/bin/env HOME=/root ${_mysqlRules('/usr/bin/mysql').first}',
-        '${_mysqlEnvRules.first} x',
         // Two calls run together are no call of the lens.
         '${_mysqlRules('/usr/bin/mysql')[0]}; '
             '${_mysqlRules('/usr/bin/mysql')[1].substring(15)}',
@@ -317,7 +300,7 @@ void main() {
         for (var i = 0; i < 3; i++)
           'Read MariaDB status (metadata only)${_part(i, 3)}',
         for (var i = 0; i < 3; i++)
-          'Read MySQL status (metadata only)${_part(i, 3)}',
+          'Read MySQL or MariaDB status (metadata only)${_part(i, 3)}',
         // E3: the listing drops the runas, so it is not claimed.
         for (var i = 0; i < 3; i++)
           'Read PostgreSQL status (metadata only)${_part(i, 3)}',

@@ -31,12 +31,13 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// The first call reads `version` and alone decides the leg.
 ///
 /// MySQL's sudo leg starts with `--no-defaults` (it must be the first
-/// option), so the client run as root reads no option files. For Oracle
-/// MySQL the sudo leg also fixes the client's home ([dbSudoCalls]). Both
-/// legs then pass `--local-infile=0`, so the client loads no local file
-/// whatever the server asks. The plain leg keeps reading the login's own
-/// client config (`~/.my.cnf`). PostgreSQL's argv is the same for both legs
-/// (`-X` already skips `psqlrc`).
+/// option), so the client run as root skips the option files (`my.cnf`,
+/// `~/.my.cnf` and the like). Oracle MySQL's client still reads its login
+/// path file (`.mylogin.cnf`) with `--no-defaults`; MariaDB has none. Both
+/// legs then pass `--local-infile=0`, so the
+/// client loads no local file whatever the server asks. The plain leg keeps
+/// reading the login's own client config (`~/.my.cnf`). PostgreSQL's argv
+/// is the same for both legs (`-X` already skips `psqlrc`).
 ///
 /// MySQL: one `-e` per call holding its sections' statements, each section
 /// preceded by its marker row `SELECT 'kelola:<section>' FROM
@@ -104,26 +105,6 @@ List<List<String>> dbClientCalls(
       ],
   ],
 };
-
-/// The program Oracle MySQL's sudo-leg client runs under ([dbSudoCalls]).
-const dbMysqlEnv = '/usr/bin/env';
-
-/// The one variable [dbMysqlEnv] sets for that client: root's own home.
-const dbMysqlHome = 'HOME=/root';
-
-/// The exact argv of each sudo-leg call for [id], with [client] the lens's
-/// client ([dbLensClient]): [dbClientCalls] with `sudo: true`, and for
-/// [ServiceId.mysql] run as `/usr/bin/env HOME=/root <client> ...`, so the
-/// client run as root always has root's home, whatever home sudo passes on,
-/// and reads no file from the login's. MariaDB and PostgreSQL are run
-/// directly. The sudo grant lines are built from this form.
-List<List<String>> dbSudoCalls(ServiceId id, String client) {
-  final calls = dbClientCalls(dbEngineFor(id), client, sudo: true);
-  if (id != ServiceId.mysql) return calls;
-  return [
-    for (final argv in calls) [dbMysqlEnv, dbMysqlHome, ...argv],
-  ];
-}
 
 /// The MySQL marker row for [section]; it reads a table so it clears stale
 /// diagnostics (see [mysqlMarkerFrom]).
@@ -205,22 +186,12 @@ class DbLensProbe extends Probe<DbLens> {
     final client = dbLensClient(id, binaries);
     final engine = _pg ? DbEngine.postgres : DbEngine.mysqlFamily;
     final sudoPrefix = _pg ? 'sudo -n -u postgres' : 'sudo -n';
-    // The client itself is always `"$C"`; anything before it (env and
-    // its one variable, for MySQL's sudo leg) and after it is constant.
-    String call(List<String> argv) {
-      final at = argv.indexOf(client);
-      String q(Iterable<String> a) => a.map(shellSingleQuote).join(' ');
-      final head = q(argv.take(at));
-      return '${head.isEmpty ? '' : '$head '}"\$C" ${q(argv.skip(at + 1))}';
-    }
-
-    final plain = [
-      for (final argv in dbClientCalls(engine, client, sudo: false))
-        call(argv),
+    List<String> calls({required bool sudo}) => [
+      for (final argv in dbClientCalls(engine, client, sudo: sudo))
+        '"\$C" ${argv.skip(1).map(shellSingleQuote).join(' ')}',
     ];
-    final root = [
-      for (final argv in dbSudoCalls(id, client)) '$sudoPrefix ${call(argv)}',
-    ];
+    final plain = calls(sudo: false);
+    final root = [for (final c in calls(sudo: true)) '$sudoPrefix $c'];
     // The calls after the first, on the leg the first one chose.
     String rest(List<String> leg, String indent) => [
       for (final c in leg.skip(1))

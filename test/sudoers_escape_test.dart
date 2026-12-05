@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/db_lens_sql.dart';
-import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/sudo/sudoers_escape.dart';
 
 void main() {
@@ -120,15 +119,6 @@ void main() {
         expect(sudoersUnescapeArgs(line), argv.join(' '));
         expect(line, isNot(contains('  ')));
       }
-    }
-    // Oracle MySQL's sudo lines, through env.
-    for (final argv in dbSudoCalls(ServiceId.mysql, '/usr/bin/mysql')) {
-      final line = sudoersEscapeArgs(argv);
-      expect(sudoersUnescapeArgs(line), argv.join(' '));
-      expect(line, startsWith(r'/usr/bin/env HOME\=/root /usr/bin/mysql '));
-      expect(sudoersEscapeArgs(argv.sublist(1)).length,
-          lessThanOrEqualTo(sudoersArgsMax));
-      expect(argv.join(' ').length, lessThan(1024));
     }
     // Each SQL constant on its own, too.
     for (final s in [...mysqlLensStatements, ...postgresLensStatements]) {

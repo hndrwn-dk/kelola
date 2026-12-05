@@ -7,7 +7,6 @@ import 'package:kelola/domain/facts/enums.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/probes/db_lens_probe.dart';
-import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/kelola_sudo_files.dart';
@@ -244,13 +243,11 @@ void main() {
       expect(psql.length, greaterThan(120));
       expect(kelolaSudoRuleConfirmToken(pgLine), 'psql');
       // Every call's line, of both engines.
-      for (final (id, client, name) in [
-        (ServiceId.mariadb, '/usr/bin/mariadb', 'mariadb'),
-        // Oracle MySQL's lines run the client through env: still `mysql`.
-        (ServiceId.mysql, '/usr/bin/mysql', 'mysql'),
-        (ServiceId.postgres, '/usr/bin/psql', 'psql'),
+      for (final (e, client, name) in [
+        (DbEngine.mysqlFamily, '/usr/bin/mariadb', 'mariadb'),
+        (DbEngine.postgres, '/usr/bin/psql', 'psql'),
       ]) {
-        for (final a in dbSudoCalls(id, client)) {
+        for (final a in dbClientCalls(e, client, sudo: true)) {
           final cmd = sudoersEscapeArgs(a);
           expect(cmd.length, greaterThan(120));
           expect(kelolaSudoRuleConfirmToken('$_p$cmd'), name);
