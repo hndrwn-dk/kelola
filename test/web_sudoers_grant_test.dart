@@ -4682,8 +4682,8 @@ cp "\$src" "\$dst"''');
         contains('hendr ALL=(root) NOPASSWD: <tail> -n 200 <error log>'),
       );
       for (final (service, label, runas) in [
+        // Oracle MySQL has no line (see sudo_hint_test).
         ('mariadb', 'MariaDB', 'root'),
-        ('mysql', 'MySQL', 'root'),
         ('postgres', 'PostgreSQL', 'postgres'),
       ]) {
         final h = kelolaSudoHint(
