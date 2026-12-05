@@ -23,9 +23,14 @@ const _markers = {
   '---CERTS---': _Sec.certs,
   '---ERRLOG---': _Sec.errlog,
   '---ACCESS---': _Sec.access,
+  '---MODULES---': _Sec.modules,
 };
 
-enum _Sec { tools, active, conftest, dump, certs, errlog, access }
+enum _Sec { tools, active, conftest, dump, certs, errlog, access, modules }
+
+/// One `apachectl -M` line naming mod_php: `php_module`, `php7_module`,
+/// `php8_module`, as the whole first word.
+final _phpModule = RegExp(r'^\s*php\d*_module(\s|$)');
 
 /// [WebLens.sectionErrors] for the config test when `sudo -n` was refused.
 const webConfigTestNoSudo =
@@ -291,7 +296,15 @@ WebLens parseWebLens(
     loginGroups: loginGroups,
     vhostCertsUnlinked: vhostCertsUnlinked,
     configTestViaSudo: !inContainer && ct?.metaValue('elevated') == '1',
+    modPhp: id == ServiceId.apache ? _modPhp(sections[_Sec.modules]) : null,
   );
+}
+
+/// M53: `---MODULES---` (Apache host reads only): `@read=ok` then the
+/// module lines. Null when the section is missing or the read failed.
+bool? _modPhp(_Section? sec) {
+  if (sec == null || sec.metaValue('read') != 'ok') return null;
+  return sec.data.any(_phpModule.hasMatch);
 }
 
 /// Max `@certin` lines read. The probe prints at most one more, so reaching
@@ -456,6 +469,10 @@ bool _isInt(String s) =>
 
 String _clip(String s) =>
     s.length > _maxLineLength ? s.substring(0, _maxLineLength) : s;
+
+/// The unit state in an `---ACTIVE---` section's host lines (see
+/// [webActiveStateLines]); null when none is a known state word.
+String? webActiveState(List<String>? lines) => _activeState(lines);
 
 /// `active` (systemctl is-active) or ` * status: started` (OpenRC).
 String? _activeState(List<String>? lines) {

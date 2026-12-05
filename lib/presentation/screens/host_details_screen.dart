@@ -153,6 +153,10 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
     if (remove == null || _sudoBusy || widget.host.readOnly) return;
     final alias = widget.host.alias;
     final cmd = line == null ? null : kelolaSudoRuleCommand(line);
+    // E1: a long rule (a database line) is confirmed by its program name,
+    // with the whole rule shown in mono.
+    final token = line == null ? file.name : kelolaSudoRuleConfirmToken(line);
+    final long = cmd != null && token != cmd;
     var confirmed = false;
     await showModalBottomSheet<void>(
       context: context,
@@ -168,14 +172,20 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
           consequence: cmd == null
               ? 'Kelola deletes ${file.path} on $alias. Every command in it '
                     'will need your sudo password again.'
-              : 'Kelola removes "${describeKelolaSudoRule(cmd)}" from '
+              // The line, not its command: only the line says who it runs
+              // as (E3).
+              : 'Kelola removes "${describeKelolaSudoRule(line!)}" from '
                     '${file.path} on $alias, checks the file with visudo and '
                     'confirms it on the host. Removing the last line deletes '
-                    'the file.',
+                    'the file.'
+                    '${long ? ' The whole rule is below; type $token, the '
+                              'program it runs, to confirm.' : ''}',
           warning: cmd == null
               ? 'Type ${file.name} to confirm.'
+              : long
+              ? line!
               : 'Type the exact command to confirm.',
-          confirmToken: cmd ?? file.name,
+          confirmToken: token,
           onConfirmed: () => confirmed = true,
         ),
       ),
@@ -251,7 +261,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
               risk: RiskLevel.destructive,
               compact: true,
               name: describeKelolaSudoRule(l),
-              meta: kelolaSudoRuleCommand(l),
+              meta: kelolaSudoRuleShortCommand(l),
               onTap: canRemove ? () => _confirmRemove(f, l) : null,
             ),
           )
@@ -288,7 +298,7 @@ class _HostDetailsScreenState extends State<HostDetailsScreen> {
               risk: RiskLevel.read,
               compact: true,
               name: describeKelolaSudoRule(cmd),
-              meta: cmd,
+              meta: kelolaSudoRuleShortCommand(cmd),
             ),
           )
           ..add(const SizedBox(height: 4));

@@ -5,12 +5,17 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/facts/enums.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
+import 'package:kelola/domain/probes/php_fpm_lens_probe.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
+import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
+import 'package:kelola/domain/sudo/sudo_flavor.dart';
+import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/unit_sudoers_grant.dart';
 
 /// M52 §7b: exact read rules for the web lenses. Written only from a lens,
@@ -135,21 +140,55 @@ bool isGrantableWebPath(String path) =>
     !path.contains('..') &&
     !path.contains('//');
 
+/// How the grant script gates one line ([buildWebGrantScript]).
+enum WebGrantLineKind {
+  /// Runs the server's config as root (`-t`, `-T`, `-S`, `-M`): installed
+  /// only when the config check passes (`KELOLA_CFG`).
+  configTest,
+
+  /// Names a cert or log path: installed only when that path's walk passes
+  /// (`KELOLA_Pj`).
+  path,
+
+  /// M53: PHP-FPM's error log, whose path comes from the FPM main config:
+  /// installed only when both the config check and the path's walk pass.
+  configPath,
+
+  /// M53 Decision 2: a database lens line. Its argv is fixed text (no host
+  /// path), so only its client binary is checked, like every binary
+  /// ([webBinaryTrustShell]); never walked as a path, never config-gated.
+  db,
+}
+
 /// The full sudoers lines (`<user> ALL=(root) NOPASSWD: <bin> <args>`) for
 /// the reads [WebLensProbe] and the config test in `ConfigTestedReloadProbe`
 /// run under `sudo -n`, byte for byte:
 ///
-/// - `<bin> -t`, and `<nginx> -T` or `<ctl> -S`;
+/// - `<bin> -t`, and `<nginx> -T` or `<ctl> -S` and `<ctl> -M`;
 /// - `<openssl> x509 -noout -enddate -subject -ext subjectAltName -in <cert>`,
 ///   one per cert;
 /// - `<tail> -n 60 <error log>`, `<tail> -n 2000 <access log>`.
+///
+/// M53, the same file:
+/// - PHP-FPM ([unit] picks the binary, as `PhpFpmLensProbe` does):
+///   `<php-fpm> -t` and `<tail> -n 200 <error log>`; the tail line only
+///   with the `-t` line, since both wait for the PHP-FPM config check.
+/// - MariaDB / MySQL: `<client> <args>` as root for each of
+///   `dbSudoCalls` (none for Oracle MySQL, which has no sudo leg);
+///   PostgreSQL:
+///   `ALL=(postgres) NOPASSWD: <psql> <args>` for each. One line per call
+///   ([webDbGrantCommands]: none if any call is over [sudoersArgsMax]). The
+///   client is the one `DbLensProbe` runs ([dbLensClient]); the argv is
+///   escaped with [sudoersEscapeArgs]. Only when [flavor] is [ClassicSudo]
+///   (Decision 2: sudo-rs is not yet known to match an escaped argument
+///   with spaces).
 ///
 /// [binaries] and [toolPaths] are as detected on the host. The server binary
 /// is the one the probes pick ([safeWebBinary]); a binary or tool gets lines
 /// only if it sits in [webGrantSystemDirs] under its own name. A path gets a
 /// line only if [isGrantableWebPath]. [certPaths] must be certificate paths
 /// (`WebLens.certsByPath` keys), never key paths. Empty when [user] could
-/// change the rule, or [id] is not nginx or Apache.
+/// change the rule, or [id] has no lens lines.
 List<String> webGrantLines({
   required String user,
   required ServiceId id,
@@ -158,6 +197,8 @@ List<String> webGrantLines({
   List<String> certPaths = const [],
   String? errorLog,
   String? accessLog,
+  String? unit,
+  SudoFlavor? flavor,
 }) => [
   for (final e in _webGrantEntries(
     user: user,
@@ -167,13 +208,17 @@ List<String> webGrantLines({
     certPaths: certPaths,
     errorLog: errorLog,
     accessLog: accessLog,
+    unit: unit,
+    flavor: flavor,
   ))
     e.line,
 ];
 
+typedef _Entry = ({String line, String? path, WebGrantLineKind kind});
+
 /// [webGrantLines], each with the cert or log path it names (null for the
-/// server binary's own lines).
-List<({String line, String? path})> _webGrantEntries({
+/// server binary's own lines and the database lines) and how it is gated.
+List<_Entry> _webGrantEntries({
   required String user,
   required ServiceId id,
   required Map<String, String> binaries,
@@ -181,54 +226,140 @@ List<({String line, String? path})> _webGrantEntries({
   required List<String> certPaths,
   required String? errorLog,
   required String? accessLog,
+  required String? unit,
+  required SudoFlavor? flavor,
 }) {
   // `ALL` in the user field would be every user.
   if (!_userName.hasMatch(user) || user.toUpperCase() == 'ALL') {
     return const [];
   }
-  if (id != ServiceId.nginx && id != ServiceId.apache) return const [];
-  final commands = <({String cmd, String? path})>[];
-
-  final names = webConfigTestBinaryNames(id);
-  final bin = safeWebBinary(binaries, names);
-  if (bin != null && names.any((n) => isGrantableWebBinary(bin, n))) {
-    commands
-      ..add((cmd: '$bin -t', path: null))
-      ..add((cmd: id == ServiceId.apache ? '$bin -S' : '$bin -T', path: null));
-  }
-
-  final openssl = toolPaths['openssl'];
-  if (isGrantableWebBinary(openssl, 'openssl')) {
-    for (final p in certPaths) {
-      if (!isGrantableWebPath(p)) continue;
-      commands.add((
-        cmd:
-            '$openssl x509 -noout -enddate -subject -ext subjectAltName '
-            '-in $p',
-        path: p,
-      ));
-    }
-  }
-
+  final commands = <({String cmd, String? path, WebGrantLineKind kind})>[];
+  var runAs = 'root';
   final tail = toolPaths['tail'];
-  if (isGrantableWebBinary(tail, 'tail')) {
-    if (errorLog != null && isGrantableWebPath(errorLog)) {
-      commands.add((cmd: '$tail -n 60 $errorLog', path: errorLog));
-    }
-    if (accessLog != null && isGrantableWebPath(accessLog)) {
-      commands.add((cmd: '$tail -n 2000 $accessLog', path: accessLog));
-    }
+  final tailOk = isGrantableWebBinary(tail, 'tail');
+
+  switch (id) {
+    case ServiceId.nginx || ServiceId.apache:
+      final names = webConfigTestBinaryNames(id);
+      final bin = safeWebBinary(binaries, names);
+      if (bin != null && names.any((n) => isGrantableWebBinary(bin, n))) {
+        const k = WebGrantLineKind.configTest;
+        commands
+          ..add((cmd: '$bin -t', path: null, kind: k))
+          ..add((
+            cmd: id == ServiceId.apache ? '$bin -S' : '$bin -T',
+            path: null,
+            kind: k,
+          ));
+        if (id == ServiceId.apache) {
+          commands.add((cmd: '$bin -M', path: null, kind: k));
+        }
+      }
+
+      final openssl = toolPaths['openssl'];
+      if (isGrantableWebBinary(openssl, 'openssl')) {
+        for (final p in certPaths) {
+          if (!isGrantableWebPath(p)) continue;
+          commands.add((
+            cmd:
+                '$openssl x509 -noout -enddate -subject -ext subjectAltName '
+                '-in $p',
+            path: p,
+            kind: WebGrantLineKind.path,
+          ));
+        }
+      }
+
+      if (tailOk) {
+        if (errorLog != null && isGrantableWebPath(errorLog)) {
+          commands.add((
+            cmd: '$tail -n 60 $errorLog',
+            path: errorLog,
+            kind: WebGrantLineKind.path,
+          ));
+        }
+        if (accessLog != null && isGrantableWebPath(accessLog)) {
+          commands.add((
+            cmd: '$tail -n 2000 $accessLog',
+            path: accessLog,
+            kind: WebGrantLineKind.path,
+          ));
+        }
+      }
+    case ServiceId.phpFpm:
+      final bin = phpFpmLensBinary(
+        DetectedService(
+          id: id,
+          state: ServiceState.installed,
+          unit: unit,
+          binaries: binaries,
+        ),
+      );
+      if (bin == null) return const [];
+      final name = bin.substring(bin.lastIndexOf('/') + 1);
+      if (!isGrantableWebBinary(bin, name)) return const [];
+      commands.add((cmd: '$bin -t', path: null, kind: WebGrantLineKind.configTest));
+      if (tailOk && errorLog != null && isGrantableWebPath(errorLog)) {
+        commands.add((
+          cmd: '$tail -n 200 $errorLog',
+          path: errorLog,
+          kind: WebGrantLineKind.configPath,
+        ));
+      }
+    case ServiceId.mariadb || ServiceId.mysql || ServiceId.postgres:
+      if (flavor is! ClassicSudo) return const [];
+      final names = dbClientNames(id);
+      final client = safeWebBinary(binaries, names);
+      if (client == null || !names.any((n) => isGrantableWebBinary(client, n))) {
+        return const [];
+      }
+      // No line for a service without a sudo leg (Oracle MySQL).
+      final cmds = webDbGrantCommands(dbSudoCalls(id, client));
+      if (cmds.isEmpty) return const [];
+      if (id == ServiceId.postgres) runAs = 'postgres';
+      for (final cmd in cmds) {
+        commands.add((cmd: cmd, path: null, kind: WebGrantLineKind.db));
+      }
   }
 
   final seen = <String>{};
   return [
     for (final c in commands)
       if (seen.add(c.cmd))
-        (line: '$user ALL=(root) NOPASSWD: ${c.cmd}', path: c.path),
+        (
+          line: '$user ALL=($runAs) NOPASSWD: ${c.cmd}',
+          path: c.path,
+          kind: c.kind,
+        ),
   ];
 }
 
-/// Lens read rules for one web server, shown to the user before they are
+/// The sudoers command of each database lens call in [calls] (the argv
+/// after `sudo -n`, client first), escaped with [sudoersEscapeArgs]. All or
+/// nothing: empty when any call's escaped argument text is longer than
+/// [max] (sudo-rs refuses the whole file over one long token, and a sudo
+/// leg missing a call would read only part of the lens), or holds text
+/// sudoers cannot match exactly.
+List<String> webDbGrantCommands(
+  List<List<String>> calls, {
+  int max = sudoersArgsMax,
+}) {
+  final out = <String>[];
+  try {
+    for (final argv in calls) {
+      if (argv.length < 2 || sudoersEscapeArgs(argv.sublist(1)).length > max) {
+        return const [];
+      }
+      out.add(sudoersEscapeArgs(argv));
+    }
+  } on ArgumentError {
+    // A SQL constant sudoers cannot hold exactly: no line at all.
+    return const [];
+  }
+  return out;
+}
+
+/// Lens read rules for one service, shown to the user before they are
 /// written to [kelolaWebSudoersPath].
 class WebSudoersGrant {
   const WebSudoersGrant._({
@@ -236,6 +367,7 @@ class WebSudoersGrant {
     required this.user,
     required this.lines,
     required this.linePaths,
+    required this.lineKinds,
     required this.configFiles,
   });
 
@@ -244,10 +376,14 @@ class WebSudoersGrant {
   final List<String> lines;
 
   /// For each of [lines], the cert or log path it names, or null (the
-  /// server binary's config test lines). The grant script checks each path
-  /// on the host and leaves out the lines of a path that fails; the config
-  /// test lines are left out unless the server config is root-controlled.
+  /// server binary's config test lines, the database lines). The grant
+  /// script checks each path on the host and leaves out the lines of a path
+  /// that fails.
   final List<String?> linePaths;
+
+  /// For each of [lines], how the grant script gates it: the config test
+  /// lines are left out unless the server config is root-controlled.
+  final List<WebGrantLineKind> lineKinds;
 
   /// Config files the lens's dump named (`WebLens.configFiles`), each
   /// checked on the host before a config test line is installed. Empty
@@ -266,6 +402,8 @@ class WebSudoersGrant {
     String? errorLog,
     String? accessLog,
     List<String> configFiles = const [],
+    String? unit,
+    SudoFlavor? flavor,
   }) {
     final entries = _webGrantEntries(
       user: user,
@@ -275,14 +413,17 @@ class WebSudoersGrant {
       certPaths: certPaths,
       errorLog: errorLog,
       accessLog: accessLog,
+      unit: unit,
+      flavor: flavor,
     );
     if (entries.isEmpty) return null;
-    final configTest = entries.any((e) => e.path == null);
+    final configTest = entries.any((e) => _configGated(e.kind));
     return WebSudoersGrant._(
       id: id,
       user: user,
       lines: List.unmodifiable([for (final e in entries) e.line]),
       linePaths: List.unmodifiable([for (final e in entries) e.path]),
+      lineKinds: List.unmodifiable([for (final e in entries) e.kind]),
       configFiles: configTest
           ? List.unmodifiable(configFiles.toSet().toList())
           : const [],
@@ -290,7 +431,7 @@ class WebSudoersGrant {
   }
 
   /// This grant with only the lines in [keep], in order, or null when none
-  /// is left. [configFiles] stay only while a config test line does.
+  /// is left. [configFiles] stay only while a config-gated line does.
   WebSudoersGrant? onlyLines(Set<String> keep) {
     final idx = [
       for (var i = 0; i < lines.length; i++)
@@ -298,20 +439,25 @@ class WebSudoersGrant {
     ];
     if (idx.isEmpty) return null;
     if (idx.length == lines.length) return this;
-    final paths = [for (final i in idx) linePaths[i]];
+    final kinds = [for (final i in idx) lineKinds[i]];
     return WebSudoersGrant._(
       id: id,
       user: user,
       lines: List.unmodifiable([for (final i in idx) lines[i]]),
-      linePaths: List.unmodifiable(paths),
-      configFiles: paths.contains(null) ? configFiles : const [],
+      linePaths: List.unmodifiable([for (final i in idx) linePaths[i]]),
+      lineKinds: List.unmodifiable(kinds),
+      configFiles: kinds.any(_configGated) ? configFiles : const [],
     );
   }
 
   /// The server binary of the config test lines, or null without them.
+  /// Without one no config check runs, so [WebGrantLineKind.configPath]
+  /// lines never come without it ([_webGrantEntries]).
   String? get configTestBinary {
     for (var i = 0; i < lines.length; i++) {
-      if (linePaths[i] == null) return _binaryOf(lines[i]);
+      if (lineKinds[i] == WebGrantLineKind.configTest) {
+        return _binaryOf(lines[i]);
+      }
     }
     return null;
   }
@@ -336,6 +482,9 @@ class WebSudoersGrant {
       sha256.convert(utf8.encode(lines.join('\n'))).toString();
 }
 
+bool _configGated(WebGrantLineKind k) =>
+    k == WebGrantLineKind.configTest || k == WebGrantLineKind.configPath;
+
 /// Remote sh that reads the sudo password on stdin (one line) and adds the
 /// grant's lines to [kelolaWebSudoersPath], keeping the lines already there.
 /// Same script as the per-unit grant ([buildSudoersGrantScript]), with the
@@ -344,10 +493,13 @@ class WebSudoersGrant {
 /// naming it ([webGrantSkippedMarker]). When every line is dropped, the
 /// script exits [webGrantNothingExit] before any sudo call.
 ///
-/// The config test lines (`-t`, `-T` / `-S`) run the server as root, and it
-/// loads the modules its config names, so they are gated too
+/// The config test lines (`-t`, `-T` / `-S`, `-M`) run the server as root,
+/// and it loads the modules its config names, so they are gated too
 /// ([_configTrustShell]): when the config is not root-controlled only they
-/// are left out ([webGrantConfigMarker]).
+/// are left out ([webGrantConfigMarker]). PHP-FPM's error log line needs
+/// both its path walk and that check ([WebGrantLineKind.configPath]). A
+/// database line ([WebGrantLineKind.db]) has no gate beyond its client's
+/// binary check, so a grant with one never stops early.
 ///
 /// [trustOwners] and [configPrefix] exist for tests only (see
 /// [webBinaryTrustShell]; [configPrefix] is put in front of every fixed
@@ -357,18 +509,36 @@ String buildWebGrantScript(
   @visibleForTesting List<String> trustOwners = const ['root'],
   @visibleForTesting String configPrefix = '',
 }) {
-  final paths = _distinctPaths(g.linePaths);
+  final paths = _distinctPaths(g.linePaths, g.lineKinds);
   const cfg = '[ "\$KELOLA_CFG" = 1 ]';
-  String gate(String? p) =>
-      p == null ? cfg : '[ "\$KELOLA_P${paths.indexOf(p)}" = 1 ]';
-  final gates = [for (final p in g.linePaths) gate(p)];
+  String p(int i) => '[ "\$KELOLA_P${paths.indexOf(g.linePaths[i]!)}" = 1 ]';
+  // Null: always (a database line, once its binary passed).
+  final gates = [
+    for (final (i, k) in g.lineKinds.indexed)
+      switch (k) {
+        WebGrantLineKind.configTest => cfg,
+        WebGrantLineKind.path => p(i),
+        WebGrantLineKind.configPath => '$cfg && ${p(i)}',
+        WebGrantLineKind.db => null,
+      },
+  ];
   final bin = g.configTestBinary;
-  final stop =
-      '${[
-        for (final (j, _) in paths.indexed) '[ "\$KELOLA_P$j" = 1 ]',
-        if (bin != null) cfg,
-      ].join(' || ')}'
-      ' || exit $webGrantNothingExit\n';
+  // Every line gated and none left: stop before any sudo call.
+  final either = <String>[
+    for (final (j, path) in paths.indexed)
+      for (final (i, k) in g.lineKinds.indexed)
+        if (g.linePaths[i] == path)
+          k == WebGrantLineKind.path
+              ? '[ "\$KELOLA_P$j" = 1 ]'
+              : '{ $cfg && [ "\$KELOLA_P$j" = 1 ]; }',
+  ];
+  final stop = gates.contains(null)
+      ? ''
+      : '${[
+          ...either.toSet(),
+          if (bin != null) cfg,
+        ].join(' || ')}'
+        ' || exit $webGrantNothingExit\n';
   final config = bin == null
       ? ''
       : _configTrustShell(
@@ -401,7 +571,8 @@ String buildWebGrantScript(
 ///   `/etc/httpd` ([_httpdShell], plus [webApacheSysconfig]), each that
 ///   exists (at least one must), plus [webApacheEnvvars] and
 ///   [webApacheSuseSysconfig] (each walked strictly as a file when it
-///   exists);
+///   exists); PHP-FPM: its own branch ([_phpFpmConfigShell]); any other id
+///   fails (`unsupported`);
 /// - module directories ([webNginxModuleDirs], `--modules-path` from
 ///   `<bin> -V`, every `/usr/share/nginx/modules*`, [webApacheModuleDirs])
 ///   that exist; one missing behind a clean chain is skipped, since only
@@ -482,6 +653,18 @@ String _configTrustShell(
       '  if [ -n "\$(find "\$1" $pr -name "*\$kelola_nl*" -print 2>/dev/null '
       '| head -n 1)" ]; then kelola_no "\$1" unreadable; return 1; fi',
     )
+    // PHP-FPM (`kelola_strict=1`): a directory the login cannot search
+    // hides what root would load from it, so it fails instead of pruning.
+    ..writeln(r'  if [ "$kelola_strict" = 1 ]; then')
+    ..writeln(
+      '    kelola_l=\$(find "\$1" $pr -type d ! -exec test -x {} \\; -print '
+      '2>/dev/null | head -n 1)',
+    )
+    ..writeln(
+      r'    if [ -n "$kelola_l" ]; then kelola_no "$kelola_l" unreadable; '
+      'return 1; fi',
+    )
+    ..writeln('  fi')
     ..writeln(
       '  kelola_l=\$(find "\$1" $pr ! \\( $own \\) -print 2>/dev/null '
       '| head -n 1)',
@@ -566,6 +749,7 @@ String _configTrustShell(
     ..writeln('  kelola_dseen=')
     ..writeln('  kelola_pseen=')
     ..writeln('  kelola_at=')
+    ..writeln('  kelola_strict=')
     ..writeln('  kelola_why=');
   if (walkBinary && bin.isNotEmpty) {
     b.writeln('  kelola_walk ${decoded(bin)} || return 1');
@@ -635,7 +819,9 @@ String _configTrustShell(
         '|| return 1',
       )
       ..writeln('  fi');
-  } else {
+  } else if (id == ServiceId.phpFpm) {
+    _phpFpmConfigShell(b, decoded(bin));
+  } else if (id == ServiceId.nginx) {
     b
       ..writeln('  kelola_bin=${decoded(bin)}')
       // Host output from a binary that passed its check: used only as a
@@ -692,6 +878,9 @@ String _configTrustShell(
         r'  kelola_bfs "$kelola_conf" "$kelola_croot" "$kelola_pfx" || '
         'return 1',
       );
+  } else {
+    // No branch of its own: nothing is known about its config.
+    b.writeln('  kelola_no ${decoded(bin)} unsupported; return 1');
   }
   if (bad == null && files.length <= webConfigTrustMaxEntries) {
     for (final f in files) {
@@ -710,10 +899,249 @@ String _configTrustShell(
   return b.toString();
 }
 
+/// M53: PHP-FPM's config roots, each that exists walked as a whole tree
+/// (Debian `/etc/php`, RHEL `/etc/php-fpm.d` and `/etc/php.d`), plus every
+/// `/etc/php[0-9]*` (Alpine). At least one of these or of
+/// [webPhpConfigFiles] must exist.
+const webPhpConfigRoots = ['/etc/php', '/etc/php-fpm.d', '/etc/php.d'];
+
+/// Every match of `/etc/php[0-9]*` and `/usr/lib/php[0-9]*`.
+const webPhpVersionedGlob = '[0-9]*';
+
+/// RHEL's FPM main config and php.ini, each walked as a file.
+const webPhpConfigFiles = ['/etc/php-fpm.conf', '/etc/php.ini'];
+
+/// Extension directories, each that exists walked as a tree, plus every
+/// `/usr/lib/php[0-9]*` (Alpine).
+const webPhpModuleDirs = ['/usr/lib/php', '/usr/lib64/php'];
+
+/// The FPM main config the include walk starts from: each that exists, at
+/// least one (RHEL, Debian `/etc/php/<v>/fpm/`, Alpine `/etc/php<v>/`).
+const webPhpFpmMainConfigGlobs = [
+  '/etc/php-fpm.conf',
+  '/etc/php/*/fpm/php-fpm.conf',
+  '/etc/php[0-9]*/php-fpm.conf',
+];
+
+/// `php-fpm -i` keys whose values (plain absolute paths only, else the check
+/// fails; `(none)` is none) are read. Each must be in the output, so output
+/// that is not phpinfo text fails. The first three are walked: a directory
+/// as a tree, else as a file. The last (the compiled php.ini directory) only
+/// decides which php.ini root loads ([_phpFpmConfigShell]).
+const _phpInfoKeys = [
+  'Loaded Configuration File',
+  'Scan this dir for additional .ini files',
+  'extension_dir',
+  'Configuration File (php.ini) Path',
+];
+
+/// Every php.ini an FPM build might load (`php-fpm-fcgi.ini` first, as PHP
+/// searches): each that exists is read by the include walk whatever `-i`
+/// said, so one the login cannot read fails.
+const webPhpIniGlobs = [
+  '/etc/php/*/fpm/php-fpm-fcgi.ini',
+  '/etc/php/*/fpm/php.ini',
+  '/etc/php-fpm-fcgi.ini',
+  '/etc/php.ini',
+  '/etc/php[0-9]*/php-fpm-fcgi.ini',
+  '/etc/php[0-9]*/php.ini',
+];
+
+/// The PHP-FPM branch of [_configTrustShell]: `php-fpm -t` as root loads the
+/// FPM main config and its `include=` files, php.ini, every `.ini` in the
+/// scan dir, and the extensions they name. [bin] (decoded shell text) has
+/// passed `kelola_walk` (the unit gates walk it first; the grant script
+/// trusts it before this runs).
+///
+/// Root reads files the login cannot, and PHP run as the login silently
+/// drops what it cannot read, so everything here fails on what the login
+/// cannot read or search (`unreadable`) instead of skipping it: the trees
+/// run strict (`kelola_strict=1`: a directory the login cannot search
+/// fails), and the include walk reads every file it reaches.
+///
+/// 1. `"$kelola_bin" -i` runs as the login, no sudo, with `PHPRC` and
+///    `PHP_INI_SCAN_DIR` unset (sudo's env_reset drops them for `-t`). Its
+///    [_phpInfoKeys] values are taken only when they are plain absolute
+///    paths and are only ever quoted variables; the first three are walked.
+/// 2. The php.ini root would load is the first that exists of
+///    `php-fpm-fcgi.ini` then `php.ini`, each in the resolved binary's
+///    directory (symlinks followed, as PHP's realpath does; both read by the
+///    include walk whenever they exist) then
+///    the compiled directory (which must be searchable); `-i` must name
+///    exactly it (or `(none)` when there is none), else `unreadable`.
+/// 3. [webPhpConfigRoots], every `/etc/php[0-9]*` and [webPhpConfigFiles],
+///    each that exists; none at all is `missing`. [webPhpModuleDirs] and
+///    every `/usr/lib/php[0-9]*`, each that exists.
+/// 4. `kelola_mode=p` include walk ([_includeShell]) from each
+///    [webPhpFpmMainConfigGlobs] match (none is `missing`), from every
+///    [webPhpIniGlobs] match and the loaded php.ini, and from every `*.ini`
+///    in the scan dir, dot-named ones included (listed with `find`; a scan
+///    dir that cannot be listed fails): absolute `include=` followed (a
+///    relative one is `unsupported`), and every absolute `extension=` /
+///    `zend_extension=` (also as a pool's `php_value[...]` /
+///    `php_admin_value[...]`) walked as a file; a pool-level
+///    `extension_dir` is `unsupported`.
+void _phpFpmConfigShell(StringBuffer b, String bin) {
+  const pre = r'"$kelola_pre"';
+  const unread = r'{ kelola_no "$kelola_bin" unreadable; return 1; }';
+  b
+    ..writeln('  kelola_strict=1')
+    ..writeln('  kelola_bin=$bin')
+    ..writeln(
+      r'  if ! kelola_v=$(unset PHPRC PHP_INI_SCAN_DIR; "$kelola_bin" -i '
+      r'2>/dev/null); then kelola_no "$kelola_bin" unreadable; return 1; fi',
+    );
+  for (final (j, k) in _phpInfoKeys.indexed) {
+    b
+      ..writeln("  kelola_iopt '$k' || $unread")
+      ..writeln('  kelola_pi$j=\$kelola_o');
+  }
+  b
+    ..writeln(r'  for kelola_pv in "$kelola_pi0" "$kelola_pi1" "$kelola_pi2"; do')
+    ..writeln(r'    [ -n "$kelola_pv" ] || continue')
+    ..writeln(r'    if [ -d "$kelola_pv" ]; then')
+    ..writeln(r'      kelola_root "$kelola_pv" opt || return 1')
+    ..writeln('    else')
+    ..writeln(r'      kelola_file "$kelola_pv" opt || return 1')
+    ..writeln('    fi')
+    ..writeln('  done')
+    // Which php.ini root loads; -i (as the login) must agree. PHP searches
+    // the directory of the resolved binary (VCWD_REALPATH), so the walk's
+    // final, symlink-free path decides it.
+    ..writeln(r'  kelola_walk "$kelola_bin" || return 1')
+    ..writeln(r'  kelola_pd=${cur%/*}')
+    ..writeln(r'  kelola_pd=${kelola_pd:-/}')
+    ..writeln(r'  kelola_pc="$kelola_pd/php-fpm-fcgi.ini"')
+    ..writeln(r'  if [ -n "$kelola_pi3" ]; then')
+    ..writeln(r'    if kelola_walk "$kelola_pi3"; then')
+    ..writeln(
+      r'      if [ ! -d "$cur" ] || [ ! -x "$cur" ]; then '
+      r'kelola_no "$kelola_pi3" unreadable; return 1; fi',
+    )
+    ..writeln(r'    elif [ "$kelola_why" != missing ]; then')
+    ..writeln('      return 1')
+    ..writeln('    fi')
+    ..writeln(
+      r'    kelola_pc="$kelola_pc$kelola_nl$kelola_pi3/php-fpm-fcgi.ini"',
+    )
+    ..writeln('  fi')
+    ..writeln(r'  kelola_pc="$kelola_pc$kelola_nl$kelola_pd/php.ini"')
+    ..writeln(
+      r'  if [ -n "$kelola_pi3" ]; then kelola_pc="$kelola_pc$kelola_nl'
+      r'$kelola_pi3/php.ini"; fi',
+    )
+    ..writeln('  kelola_pexp=')
+    ..writeln(r'  kelola_pc=$kelola_pc$kelola_nl')
+    ..writeln(r'  while [ -n "$kelola_pc" ]; do')
+    ..writeln(r'    kelola_mf=${kelola_pc%%"$kelola_nl"*}')
+    ..writeln(r'    kelola_pc=${kelola_pc#*"$kelola_nl"}')
+    ..writeln(
+      r'    if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then '
+      r'kelola_pexp=$kelola_mf; break; fi',
+    )
+    ..writeln('  done')
+    ..writeln(r'  if [ "$kelola_pexp" != "$kelola_pi0" ]; then')
+    ..writeln(r'    kelola_no "${kelola_pexp:-$kelola_pi0}" unreadable')
+    ..writeln('    return 1')
+    ..writeln('  fi')
+    ..writeln('  kelola_r=0')
+    ..writeln(
+      '  for kelola_m in '
+      '${webPhpConfigRoots.map((d) => '"\$kelola_pre$d"').join(' ')} '
+      '$pre/etc/php$webPhpVersionedGlob; do',
+    )
+    ..writeln(r'    if [ -e "$kelola_m" ] || [ -L "$kelola_m" ]; then kelola_r=1; fi')
+    ..writeln(r'    kelola_root "$kelola_m" opt || return 1')
+    ..writeln('  done')
+    ..writeln(
+      '  for kelola_m in '
+      '${webPhpConfigFiles.map((f) => '"\$kelola_pre$f"').join(' ')}; do',
+    )
+    ..writeln(r'    if [ -e "$kelola_m" ] || [ -L "$kelola_m" ]; then kelola_r=1; fi')
+    ..writeln(r'    kelola_file "$kelola_m" opt || return 1')
+    ..writeln('  done')
+    ..writeln(
+      '  if [ "\$kelola_r" = 0 ]; then kelola_no '
+      '"\$kelola_pre${webPhpConfigRoots.first}" missing; return 1; fi',
+    )
+    ..writeln(
+      '  for kelola_m in '
+      '${webPhpModuleDirs.map((d) => '"\$kelola_pre$d"').join(' ')} '
+      '$pre/usr/lib/php$webPhpVersionedGlob; do',
+    )
+    ..writeln(r'    kelola_root "$kelola_m" opt || return 1')
+    ..writeln('  done')
+    // Includes and extensions, as the FPM config test reads them.
+    ..writeln('  kelola_mode=p')
+    ..writeln('  kelola_r=0')
+    ..writeln(
+      '  for kelola_mf in '
+      '${webPhpFpmMainConfigGlobs.map((g) => '$pre${_quoteUntilGlob(g)}').join(' ')}; do',
+    )
+    ..writeln(r'    if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then')
+    ..writeln('      kelola_r=1')
+    ..writeln(r"      kelola_bfs " r'"$kelola_mf"' " '' '' || return 1")
+    ..writeln('    fi')
+    ..writeln('  done')
+    ..writeln(
+      '  if [ "\$kelola_r" = 0 ]; then kelola_no '
+      '"\$kelola_pre${webPhpFpmMainConfigGlobs.first}" missing; return 1; fi',
+    )
+    ..writeln(
+      '  for kelola_mf in '
+      '${webPhpIniGlobs.map((g) => '$pre${_quoteUntilGlob(g)}').join(' ')} '
+      r'"$kelola_pi0" "$kelola_pd/php-fpm-fcgi.ini" "$kelola_pd/php.ini"; do',
+    )
+    ..writeln(r'    [ -n "$kelola_mf" ] || continue')
+    ..writeln(r'    if [ -e "$kelola_mf" ] || [ -L "$kelola_mf" ]; then')
+    ..writeln(r"      kelola_bfs " r'"$kelola_mf"' " '' '' || return 1")
+    ..writeln('    fi')
+    ..writeln('  done')
+    // Every *.ini PHP would scan, dot-named ones too; an unlistable scan
+    // dir fails in kelola_ls.
+    ..writeln(r'  if [ -n "$kelola_pi1" ]; then')
+    ..writeln(r'    if kelola_walk "$kelola_pi1"; then')
+    ..writeln(
+      r'      if [ ! -d "$cur" ]; then kelola_no "$kelola_pi1" unreadable; '
+      'return 1; fi',
+    )
+    ..writeln(r"      kelola_ls " r'"$cur"' " '*.ini' || return 1")
+    ..writeln(r'      kelola_ph=$kelola_hits')
+    ..writeln(r'      while [ -n "$kelola_ph" ]; do')
+    ..writeln(r'        kelola_mf=${kelola_ph%%"$kelola_nl"*}')
+    ..writeln(r'        kelola_ph=${kelola_ph#*"$kelola_nl"}')
+    ..writeln(r"        kelola_bfs " r'"$kelola_mf"' " '' '' || return 1")
+    ..writeln('      done')
+    ..writeln(r'    elif [ "$kelola_why" != missing ]; then')
+    ..writeln('      return 1')
+    ..writeln('    fi')
+    ..writeln('  fi');
+}
+
+/// [glob] (a constant) as shell text: the part before its first glob
+/// character in double quotes, the rest bare so the shell expands it.
+String _quoteUntilGlob(String glob) {
+  final i = glob.indexOf(RegExp(r'[*?\[]'));
+  if (i < 0) return '"$glob"';
+  return '"${glob.substring(0, i)}"${glob.substring(i)}';
+}
+
 /// Shell (part of [_configTrustShell]) that resolves the server's includes
 /// on the host, as the login, from the main config file:
 /// `kelola_bfs MAIN INCLUDE_BASE MODULE_BASE`, with `kelola_mode` `n`
-/// (nginx) or `a` (Apache).
+/// (nginx), `a` (Apache) or `p` (PHP-FPM, see below).
+///
+/// Mode `p` reads ini syntax line by line (`;` / `#` comments and `[section]`
+/// lines skipped, `key = value`, a quoted value unquoted): `include=` with an
+/// absolute value is `I` (a relative one, which FPM resolves against its
+/// prefix, is `U`); an `extension` / `zend_extension` key (also a pool's
+/// `php_value[...]` / `php_admin_value[...]`) with an absolute value is `M`,
+/// with a plain name (resolved in `extension_dir`, which is walked) nothing,
+/// and with anything else (a `/`, which PHP resolves against the working
+/// directory, `..`, `${VAR}`, a space) `X`; a non-empty `opcache.preload`,
+/// which runs PHP code at startup, is `U`; so is a pool's
+/// `php_value[extension_dir]` / `php_admin_value[extension_dir]`, which
+/// would move where plain extension names resolve.
 ///
 /// Breadth-first over the config files, each visited once (so an include
 /// loop ends), every one walked strictly (`kelola_walk`) and read with a
@@ -810,7 +1238,37 @@ function apache(s,  n, a, d, j) {
   else if (d == "loadfile") { if (n >= 2) { for (j = 2; j <= n; j++) emit("M", unq(a[j])) } else print "X" }
   else if (d == "serverroot") { if (n == 2) emit("R", unq(a[2])); else print "X" }
 }
+function ext(k) {
+  return k == "extension" || k == "zend_extension" || k == "php_value[extension]" || k == "php_admin_value[extension]" || k == "php_value[zend_extension]" || k == "php_admin_value[zend_extension]"
+}
+function preload(k) {
+  return k == "opcache.preload" || k == "php_value[opcache.preload]" || k == "php_admin_value[opcache.preload]"
+}
 BEGIN { sq = sprintf("%c", 39); ok = "^[]A-Za-z0-9._/+@*?[-]+$"; ntok = 0; tok = ""; intok = 0; q = ""; buf = "" }
+m == "p" {
+  s = $0
+  sub(/\r$/, "", s)
+  sub(/^[ \t]+/, "", s)
+  f = substr(s, 1, 1)
+  if (s == "" || f == ";" || f == "#" || f == "[") next
+  e = index(s, "=")
+  if (e == 0) next
+  k = substr(s, 1, e - 1)
+  v = substr(s, e + 1)
+  sub(/[ \t]+$/, "", k)
+  k = tolower(unq(k))
+  sub(/^[ \t]+/, "", v)
+  sub(/[ \t]+$/, "", v)
+  v = unq(v)
+  if (k == "include") { if (substr(v, 1, 1) == "/") emit("I", v); else print "U" }
+  else if (ext(k)) {
+    if (substr(v, 1, 1) == "/") emit("M", v)
+    else if (v !~ /^[A-Za-z0-9._+@-]+$/ || index(v, "..") > 0) print "X"
+  }
+  else if (preload(k)) { if (v != "") print "U" }
+  else if (k == "php_value[extension_dir]" || k == "php_admin_value[extension_dir]") print "U"
+  next
+}
 m == "a" {
   s = $0
   sub(/\r$/, "", s)
@@ -863,6 +1321,17 @@ kelola_vopt() {
   kelola_o=${kelola_v#*" --$1="}
   kelola_o=${kelola_o%%" "*}
   kelola_o=${kelola_o%%"$kelola_nl"*}
+  case "$kelola_o" in /*) ;; *) return 1 ;; esac
+  case "$kelola_o" in *[!A-Za-z0-9._/+@-]*|*..*|*//*) return 1 ;; esac
+}
+kelola_iopt() {
+  kelola_o=
+  case "$kelola_nl$kelola_v" in *"$kelola_nl$1 => "*) ;; *) return 1 ;; esac
+  kelola_o=$kelola_nl$kelola_v
+  kelola_o=${kelola_o#*"$kelola_nl$1 => "}
+  kelola_o=${kelola_o%%"$kelola_nl"*}
+  kelola_o=${kelola_o%%" => "*}
+  if [ "$kelola_o" = '(none)' ]; then kelola_o=; return 0; fi
   case "$kelola_o" in /*) ;; *) return 1 ;; esac
   case "$kelola_o" in *[!A-Za-z0-9._/+@-]*|*..*|*//*) return 1 ;; esac
 }
@@ -1068,9 +1537,15 @@ kelola_httpd() {
 }
 ''';
 
-List<String> _distinctPaths(List<String?> linePaths) {
+/// The cert and log paths the lines name, each once, in order. A database
+/// line names none, whatever [linePaths] holds for it.
+List<String> _distinctPaths(
+  List<String?> linePaths,
+  List<WebGrantLineKind> kinds,
+) {
   final out = <String>[];
-  for (final p in linePaths) {
+  for (final (i, p) in linePaths.indexed) {
+    if (kinds[i] == WebGrantLineKind.db) continue;
     if (p != null && !out.contains(p)) out.add(p);
   }
   return out;
@@ -1394,13 +1869,20 @@ class WebGrantRefusedException extends KelolaException {
   final WebGrantConfigRefusal? config;
 }
 
-/// Which web server a systemd [unit] starts: `nginx` / `nginx.service`, or
-/// Apache's `apache2` / `httpd` (with or without `.service`). Null for
-/// anything else, including look-alikes such as `nginx-exporter`.
+/// `php-fpm`, `php8.3-fpm` / `php83-fpm`, `php-fpm83`: a PHP-FPM unit name
+/// without `.service`, whole name only.
+final _phpFpmUnit = RegExp(r'^(?:php-fpm|php\d+(?:\.\d+)?-fpm|php-fpm\d+)$');
+
+/// Which web server a systemd [unit] starts: `nginx` / `nginx.service`,
+/// Apache's `apache2` / `httpd`, or PHP-FPM's `php-fpm`, `php8.3-fpm`,
+/// `php-fpm83` (each with or without `.service`). Null for anything else,
+/// including look-alikes such as `nginx-exporter`, `php-fpm-exporter` or
+/// `php8.3-fpm-extra`.
 ServiceId? webServerForUnit(String unit) {
   final base = unit.endsWith('.service')
       ? unit.substring(0, unit.length - '.service'.length)
       : unit;
+  if (_phpFpmUnit.hasMatch(base)) return ServiceId.phpFpm;
   return switch (base) {
     'nginx' => ServiceId.nginx,
     'apache2' || 'httpd' => ServiceId.apache,
@@ -1408,11 +1890,24 @@ ServiceId? webServerForUnit(String unit) {
   };
 }
 
-/// A web server unit whose lifecycle lines (start, stop, restart, reload)
-/// Kelola writes only when its config is root-controlled: a start, restart
-/// or reload as root loads the same config and modules as the config test
-/// ([_configTrustShell]), and Apache's stop goes through `apachectl`, which
-/// sources `envvars` as root.
+/// Whether [bin] may be the config-test binary the gates run for [id]: for
+/// nginx and Apache one of [webConfigTestBinaryNames] in
+/// [webGrantSystemDirs]; for PHP-FPM a [isPhpFpmBinaryName] there. Never for
+/// another id.
+bool _gateBinaryOk(ServiceId id, String? bin) {
+  if (bin == null) return false;
+  if (id == ServiceId.phpFpm) {
+    final name = bin.substring(bin.lastIndexOf('/') + 1);
+    return isPhpFpmBinaryName(name) && isGrantableWebBinary(bin, name);
+  }
+  return webConfigTestBinaryNames(id).any((n) => isGrantableWebBinary(bin, n));
+}
+
+/// A web server or PHP-FPM unit whose lifecycle lines (start, stop, restart,
+/// reload) Kelola writes only when its config is root-controlled: a start,
+/// restart or reload as root loads the same config and modules as the
+/// config test ([_configTrustShell]), and Apache's stop goes through
+/// `apachectl`, which sources `envvars` as root.
 class WebUnitGate {
   const WebUnitGate({required this.unit, required this.id, this.binary});
 
@@ -1420,21 +1915,22 @@ class WebUnitGate {
   final String unit;
   final ServiceId id;
 
-  /// The server binary the check asks for its config path (nginx `-V`), as
-  /// the probes pick it ([safeWebBinary]); it must pass its own walk. Null
-  /// when unknown: nginx then fails closed, Apache needs none.
+  /// The server binary the check asks for its config paths (nginx `-V`,
+  /// PHP-FPM `-i`), as [configTestBinaryFor] picks it; it must pass its own
+  /// walk. Null when unknown: nginx and PHP-FPM then fail closed, Apache
+  /// needs none.
   final String? binary;
 }
 
-/// The gates for the host's own web server units in [services] (never a
-/// container), plus [hintUnit] when it is a web server unit, one per unit.
-/// Empty when none is a web server, so nothing changes for other hosts.
+/// The gates for the host's own web server and PHP-FPM units in [services]
+/// (never a container), plus [hintUnit] when it is one, one per unit. Empty
+/// when none is, so nothing changes for other hosts.
 List<WebUnitGate> webUnitGatesFor({
   required Iterable<DetectedService> services,
   String? hintUnit,
 }) {
   final out = <WebUnitGate>[];
-  void add(String? unit, ServiceId? id, Map<String, String> binaries) {
+  void add(String? unit, ServiceId? id, DetectedService? s) {
     if (unit == null || id == null) return;
     if (!isSudoersSafeUnitName(unit) || unit.contains(r'\')) return;
     if (webServerForUnit(unit) != id) return;
@@ -1443,19 +1939,31 @@ List<WebUnitGate> webUnitGatesFor({
       WebUnitGate(
         unit: unit,
         id: id,
-        binary: safeWebBinary(binaries, webConfigTestBinaryNames(id)),
+        binary: s == null ? null : configTestBinaryFor(s),
       ),
     );
   }
 
   for (final s in services) {
     if (s.inContainer) continue;
-    add(s.unit, s.id, s.binaries);
+    add(s.unit, s.id, s);
   }
   if (hintUnit != null) {
     final id = webServerForUnit(hintUnit);
     final known = services.where((s) => !s.inContainer && s.id == id);
-    add(hintUnit, id, known.isEmpty ? const {} : known.first.binaries);
+    // The hint's own unit picks the binary (PHP-FPM pairs by its version).
+    add(
+      hintUnit,
+      id,
+      known.isEmpty
+          ? null
+          : DetectedService(
+              id: known.first.id,
+              state: known.first.state,
+              unit: hintUnit,
+              binaries: known.first.binaries,
+            ),
+    );
   }
   return out;
 }
@@ -1471,7 +1979,8 @@ List<String> webUnitLines(String user, String unit) => [
 /// for each of [gates] whose config passes the config test's check
 /// ([_configTrustShell], with the binary walked first). A failing gate
 /// prints `<marker> <unit b64> <path b64> <reason>` and leaves `KELOLA_U<j>`
-/// at 0. nginx with no known binary fails closed without running anything.
+/// at 0. nginx or PHP-FPM with no grantable binary ([_gateBinaryOk]), and
+/// any other id, fails closed without running anything.
 ///
 /// [owners] and [prefix] exist for tests only, as in [buildWebGrantScript].
 String webUnitConfigGateShell(
@@ -1486,10 +1995,7 @@ String webUnitConfigGateShell(
   for (final (j, g) in gates.indexed) {
     final m = '$marker ${b64(g.unit)}';
     final bin = g.binary;
-    if (g.id == ServiceId.nginx &&
-        (bin == null ||
-            !webConfigTestBinaryNames(g.id)
-                .any((n) => isGrantableWebBinary(bin, n)))) {
+    if (g.id != ServiceId.apache && !_gateBinaryOk(g.id, bin)) {
       b
         ..writeln('KELOLA_U$j=0')
         ..writeln("printf '%s %s %s\n' '$m' - unreadable");
@@ -1537,22 +2043,36 @@ String webUnitRefusalCopy(WebUnitRefusal r) {
   return '${p.lead}${p.path}${p.tail}';
 }
 
-/// The config test rules (`<bin> -t`, `-T`, `-S`) that a `sudo -n -l`
-/// listing ([listed], from [parseSudoListing]) grants for [id]'s binaries in
-/// [webGrantSystemDirs]. Lines granted before PR #3 stay on hosts; the web
-/// lens checks them against today's config.
+/// The config test rules (`<bin> -t`, `-T`, `-S`, Apache's `-M`; PHP-FPM's
+/// `-t`) that a `sudo -n -l` listing ([listed], from [parseSudoListing])
+/// grants for [id]'s binaries in [webGrantSystemDirs]. Lines granted before
+/// PR #3 stay on hosts; the web lens checks them against today's config.
 List<String> webListedConfigTestLines({
   required List<String> listed,
   required ServiceId id,
 }) {
   final names = webConfigTestBinaryNames(id);
+  final flags = switch (id) {
+    ServiceId.nginx => const ['-t', '-T', '-S'],
+    ServiceId.apache => const ['-t', '-T', '-S', '-M'],
+    ServiceId.phpFpm => const ['-t'],
+    _ => const <String>[],
+  };
+  bool binOk(String bin) {
+    if (id != ServiceId.phpFpm) {
+      return names.any((n) => isGrantableWebBinary(bin, n));
+    }
+    final name = bin.substring(bin.lastIndexOf('/') + 1);
+    return isPhpFpmBinaryName(name) && isGrantableWebBinary(bin, name);
+  }
+
   final out = <String>[];
   for (final raw in listed) {
     final rule = normalizeSudoRule(raw).trim();
     final parts = rule.split(' ');
     if (parts.length != 2) continue;
-    if (!const ['-t', '-T', '-S'].contains(parts[1])) continue;
-    if (!names.any((n) => isGrantableWebBinary(parts[0], n))) continue;
+    if (!flags.contains(parts[1])) continue;
+    if (!binOk(parts[0])) continue;
     if (!out.contains(rule)) out.add(rule);
   }
   return out;
@@ -1569,7 +2089,8 @@ class WebConfigTrustProbe extends Probe<WebGrantConfigRefusal?> {
 
   final ServiceId id;
 
-  /// The server binary (`/usr/sbin/nginx`); must be grantable for nginx.
+  /// The server binary (`/usr/sbin/nginx`, `/usr/sbin/php-fpm8.3`); must be
+  /// grantable for nginx and PHP-FPM ([_gateBinaryOk]).
   final String binary;
 
   @override
@@ -1577,9 +2098,7 @@ class WebConfigTrustProbe extends Probe<WebGrantConfigRefusal?> {
 
   @override
   String command(HostFacts facts) {
-    final names = webConfigTestBinaryNames(id);
-    if (id == ServiceId.nginx &&
-        !names.any((n) => isGrantableWebBinary(binary, n))) {
+    if (id != ServiceId.apache && !_gateBinaryOk(id, binary)) {
       return 'exit 2';
     }
     return 'set -eu\n'

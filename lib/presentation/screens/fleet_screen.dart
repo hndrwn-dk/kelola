@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kelola/domain/probes/probe.dart';
-import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/services/lens_memo.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/presentation/fleet/fleet_service_filter.dart';
 import 'package:kelola/presentation/coreos_notice_gate.dart';
@@ -54,7 +54,10 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
   /// M52 §4: cached service detection per host (cache only, no SSH) and the
   /// single-select service filter.
   Map<String, ServiceDetection> _serviceCache = const {};
-  ServiceId? _serviceFilter;
+  Map<String, LensMemo> _memos = const {};
+
+  /// One group for service and stack pills.
+  FleetServiceFilter? _serviceFilter;
   bool _refreshing = false;
   var _probesStarted = false;
   ProviderSubscription<AsyncValue<Set<String>?>>? _selectionSub;
@@ -74,16 +77,22 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
   /// Reads the per-host detection cache. Any failure is an empty cache.
   Future<void> _loadServiceCache() async {
     Map<String, ServiceDetection> cache;
+    Map<String, LensMemo> memos;
     try {
       final store = await ref.read(serviceLensStoreProvider.future);
       cache = await store.readAll();
+      memos = await store.readAllMemos();
     } catch (_) {
       cache = const {};
+      memos = const {};
     }
     if (!mounted) {
       return;
     }
-    setState(() => _serviceCache = cache);
+    setState(() {
+      _serviceCache = cache;
+      _memos = memos;
+    });
   }
 
   Future<void> _bootstrap() async {
@@ -394,15 +403,27 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
     ];
     final hostIds = [for (final h in hosts) h.id];
     final serviceTally = serviceCounts(_serviceCache, hostIds);
-    final serviceFilter =
-        serviceTally.containsKey(_serviceFilter) ? _serviceFilter : null;
+    final stackTally = stackCounts(_serviceCache, _memos, hostIds);
+    final pick = _serviceFilter;
+    final serviceFilter = switch (pick) {
+      ServiceFilterPick(:final id) =>
+        serviceTally.containsKey(id) ? pick : null,
+      StackFilterPick(:final label) =>
+        stackTally.containsKey(label) ? pick : null,
+      null => null,
+    };
     final cachedHostCount =
         hostIds.where((id) => _serviceCache.containsKey(id)).length;
     final showServiceHint =
-        serviceTally.isNotEmpty && cachedHostCount < hostIds.length;
+        (serviceTally.isNotEmpty || stackTally.isNotEmpty) && cachedHostCount < hostIds.length;
     final filtered = [
       for (final r in filterFleetByTag(rows, tagsByHost, _tagFilter))
-        if (matchesService(_serviceCache[r.hostId], serviceFilter)) r,
+        if (matchesServiceFilter(
+          _serviceCache[r.hostId],
+          _memos[r.hostId],
+          serviceFilter,
+        ))
+          r,
     ];
     final sorted = sortFleetHealth(filtered);
     final width = MediaQuery.sizeOf(context).width;
@@ -445,7 +466,9 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
                 style: KelolaType.body(color: c.muted, size: 13),
               ),
             ),
-          if (_allTags.isNotEmpty || serviceTally.isNotEmpty)
+          if (_allTags.isNotEmpty ||
+              serviceTally.isNotEmpty ||
+              stackTally.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
               child: Wrap(
@@ -467,10 +490,23 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
                   for (final e in serviceTally.entries)
                     FilterPill(
                       label: servicePillLabel(e.key, e.value),
-                      selected: serviceFilter == e.key,
+                      selected: serviceFilter == ServiceFilterPick(e.key),
                       onTap: () => setState(
                         () => _serviceFilter =
-                            serviceFilter == e.key ? null : e.key,
+                            serviceFilter == ServiceFilterPick(e.key)
+                                ? null
+                                : ServiceFilterPick(e.key),
+                      ),
+                    ),
+                  for (final e in stackTally.entries)
+                    FilterPill(
+                      label: stackPillLabel(e.key, e.value),
+                      selected: serviceFilter == StackFilterPick(e.key),
+                      onTap: () => setState(
+                        () => _serviceFilter =
+                            serviceFilter == StackFilterPick(e.key)
+                                ? null
+                                : StackFilterPick(e.key),
                       ),
                     ),
                   if (showServiceHint)
@@ -499,9 +535,11 @@ class _FleetScreenState extends ConsumerState<FleetScreen> {
                 : sorted.isEmpty
                     ? Center(
                         child: Text(
-                          serviceFilter != null
-                              ? 'No hosts with this service.'
-                              : 'No hosts with this tag.',
+                          switch (serviceFilter) {
+                            ServiceFilterPick() => 'No hosts with this service.',
+                            StackFilterPick() => 'No hosts with this stack.',
+                            null => 'No hosts with this tag.',
+                          },
                           style: KelolaType.body(color: c.muted, size: 14),
                         ),
                       )

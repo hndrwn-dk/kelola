@@ -388,7 +388,10 @@ final serviceLensStoreProvider =
     FutureProvider<ServiceLensStore>((ref) async {
   try {
     final dir = await getApplicationSupportDirectory();
-    return ServiceLensStore(File(p.join(dir.path, 'service_lens.json')));
+    return ServiceLensStore(
+      File(p.join(dir.path, 'service_lens.json')),
+      memoFile: File(p.join(dir.path, 'service_lens_memo.json')),
+    );
   } on MissingPluginException {
     return ServiceLensStore.memory();
   }

@@ -112,11 +112,44 @@ void main() {
     expect(d.listeningPorts, [80, 443]);
   });
 
-  test('hasLens is true only for web in M52', () {
-    expect(hasLens(ServiceId.nginx), isTrue);
-    expect(hasLens(ServiceId.apache), isTrue);
-    expect(hasLens(ServiceId.mariadb), isFalse);
-    expect(hasLens(ServiceId.mysql), isFalse);
-    expect(hasLens(ServiceId.postgres), isFalse);
+  test('catalog: phpFpm has a unit glob, an openrc glob and a binary', () {
+    final d = descriptorFor(ServiceId.phpFpm);
+    expect(d.family, ServiceFamily.runtime);
+    expect(d.label, 'PHP-FPM');
+    expect(d.systemdUnits, ['php-fpm.service', 'php*-fpm.service']);
+    expect(d.openrcServices, ['php-fpm*']);
+    expect(d.binaries, ['php-fpm']);
+    expect(d.defaultPorts, isEmpty);
+    expect(d.versionCommand, isNull);
+    expect(d.matchesSystemdUnit('php8.3-fpm.service'), isTrue);
+    expect(d.matchesOpenrcService('php-fpm83'), isTrue);
+    expect(d.matchesOpenrcService('nginx'), isFalse);
+  });
+
+  test('hasLensFor: every host service; containers gated', () {
+    for (final id in ServiceId.values) {
+      expect(
+        hasLensFor(DetectedService(id: id, state: ServiceState.running)),
+        isTrue,
+        reason: id.name,
+      );
+    }
+    const host = DetectedService(
+      id: ServiceId.mariadb,
+      state: ServiceState.running,
+    );
+    const ctrDb = DetectedService(
+      id: ServiceId.mariadb,
+      state: ServiceState.running,
+      container: 'db',
+    );
+    const ctrNginx = DetectedService(
+      id: ServiceId.nginx,
+      state: ServiceState.running,
+      container: 'web',
+    );
+    expect(hasLensFor(host), isTrue);
+    expect(hasLensFor(ctrDb), isFalse);
+    expect(hasLensFor(ctrNginx), isTrue);
   });
 }

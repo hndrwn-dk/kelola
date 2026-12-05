@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/services/container_services.dart';
+import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 
@@ -27,6 +29,9 @@ ServiceDetection parseServiceDetection(String stdout, {required DateTime now}) {
 
   final binsById = <ServiceId, Map<String, String>>{};
   for (final d in kServiceCatalog) {
+    if (d.id == ServiceId.phpFpm) {
+      continue; // taken below, with a path check
+    }
     for (final name in d.binaries) {
       final path = bins[name];
       if (path == null) {
@@ -40,6 +45,20 @@ ServiceDetection parseServiceDetection(String stdout, {required DateTime now}) {
       binsById.putIfAbsent(id, () => {})[name] = path;
     }
   }
+  // PHP-FPM binaries are versioned (`php-fpm8.3`), so they are taken by name
+  // pattern, each only with a safe path that really ends in its own name.
+  final fpmBins = <String, String>{};
+  for (final e in bins.entries) {
+    if (fpmBins.length >= 4) {
+      break;
+    }
+    if (isPhpFpmBinaryName(e.key) && isSafeWebBinaryPath(e.value, e.key)) {
+      fpmBins[e.key] = e.value;
+    }
+  }
+  if (fpmBins.isNotEmpty) {
+    binsById[ServiceId.phpFpm] = fpmBins;
+  }
 
   final services = <DetectedService>[];
   for (final d in kServiceCatalog) {
@@ -48,14 +67,28 @@ ServiceDetection parseServiceDetection(String stdout, {required DateTime now}) {
     if (u == null && b.isEmpty) {
       continue;
     }
+    final svc = DetectedService(
+      id: d.id,
+      state: u?.state ?? ServiceState.installed,
+      unit: u?.name,
+      binaries: b,
+    );
     services.add(
-      DetectedService(
-        id: d.id,
-        state: u?.state ?? ServiceState.installed,
-        unit: u?.name,
-        version: _versionFor(d.id, versions, isMaria: isMaria),
-        binaries: b,
-      ),
+      d.id == ServiceId.phpFpm
+          ? DetectedService(
+              id: svc.id,
+              state: svc.state,
+              unit: svc.unit,
+              binaries: b,
+              version: _phpFpmVersion(svc, versions),
+            )
+          : DetectedService(
+              id: d.id,
+              state: svc.state,
+              unit: svc.unit,
+              binaries: b,
+              version: _versionFor(d.id, versions, isMaria: isMaria),
+            ),
     );
   }
 
@@ -165,8 +198,17 @@ ServiceId? _idForUnit(String unit, {required bool isMaria}) {
   return candidates.first;
 }
 
-bool _matchesUnit(ServiceDescriptor d, String unit) =>
-    d.matchesSystemdUnit(unit) || d.openrcServices.contains(unit);
+/// systemd names end in `.service`; OpenRC service names never do, so a
+/// glob in `openrcServices` cannot claim a systemd unit (an exporter unit).
+bool _matchesUnit(ServiceDescriptor d, String unit) {
+  if (unit.endsWith('.service')) {
+    return d.matchesSystemdUnit(unit);
+  }
+  if (d.id == ServiceId.phpFpm && !isPhpFpmBinaryName(unit)) {
+    return false;
+  }
+  return d.matchesOpenrcService(unit);
+}
 
 final _openrcLine = RegExp(
   r'^\s*([A-Za-z0-9_.@+-]+)\s+\[\s*([A-Za-z]+)\b[^\]]*\]',
@@ -279,7 +321,21 @@ String? _versionFor(
       return _dbVersion(versions['mysql']);
     case ServiceId.postgres:
       return _dbVersion(versions['postgres']);
+    case ServiceId.phpFpm:
+      // Needs the unit to pair a binary; see _phpFpmVersion.
+      return null;
   }
+}
+
+/// `PHP 8.3.6 (fpm-fcgi)` from the version line of the binary paired with
+/// the unit (`phpFpm:<binary path> <line>`): the same executable whose name
+/// and path the service carries.
+String? _phpFpmVersion(DetectedService s, Map<String, String> versions) {
+  final path = phpFpmBinaryFor(s);
+  if (path == null) {
+    return null;
+  }
+  return _extract(versions['phpFpm:$path'], RegExp(r'PHP (\d+\.\d+\.\d+)'));
 }
 
 String? _dbVersion(String? line) =>

@@ -87,7 +87,7 @@ void main() {
       expect(id('myshop', '"nginx -g \'daemon off;\'"'), ServiceId.nginx);
       expect(id('httpd:2.4.62'), ServiceId.apache);
       expect(id('php:8.3-apache'), ServiceId.apache);
-      expect(id('php:8.3-fpm'), isNull);
+      expect(id('php:8.3-fpm'), ServiceId.phpFpm);
       expect(
         id('ghcr.io/x/y@sha256:abc', 'httpd-foreground'),
         ServiceId.apache,

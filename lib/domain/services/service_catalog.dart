@@ -1,8 +1,10 @@
+import 'service_detection.dart';
+
 /// M52: the closed set of services Kelola knows how to detect. M54/M55 add
 /// values.
-enum ServiceId { nginx, apache, mariadb, mysql, postgres }
+enum ServiceId { nginx, apache, mariadb, mysql, postgres, phpFpm }
 
-enum ServiceFamily { web, database }
+enum ServiceFamily { web, database, runtime }
 
 class ServiceDescriptor {
   const ServiceDescriptor({
@@ -44,6 +46,19 @@ class ServiceDescriptor {
     }
     for (final pattern in systemdUnits) {
       if (_globMatch(pattern, unit)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// True when [service] is one of [openrcServices] (same `*` glob).
+  bool matchesOpenrcService(String service) {
+    if (service.isEmpty) {
+      return false;
+    }
+    for (final pattern in openrcServices) {
+      if (_globMatch(pattern, service)) {
         return true;
       }
     }
@@ -119,11 +134,22 @@ const List<ServiceDescriptor> kServiceCatalog = [
     defaultPorts: [5432],
     versionCommand: 'psql --version',
   ),
+  // The probe has its own version loop (one line per versioned binary).
+  ServiceDescriptor(
+    id: ServiceId.phpFpm,
+    family: ServiceFamily.runtime,
+    label: 'PHP-FPM',
+    systemdUnits: ['php-fpm.service', 'php*-fpm.service'],
+    openrcServices: ['php-fpm*'],
+    binaries: ['php-fpm'],
+    defaultPorts: [],
+  ),
 ];
 
 ServiceDescriptor descriptorFor(ServiceId id) =>
     kServiceCatalog.firstWhere((d) => d.id == id);
 
-/// M52 ships lenses for the web family only.
-bool hasLens(ServiceId id) =>
-    id == ServiceId.nginx || id == ServiceId.apache;
+/// Whether [s] opens a lens: any host service; a container only for nginx or
+/// Apache (the other container lenses are a follow-up).
+bool hasLensFor(DetectedService s) =>
+    !s.inContainer || s.id == ServiceId.nginx || s.id == ServiceId.apache;
