@@ -10,7 +10,6 @@ import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/probes/host_facts_probe.dart';
 import 'package:kelola/domain/probes/sudo_flavor_probe.dart';
 import 'package:kelola/domain/services/db_lens.dart';
-import 'package:kelola/domain/services/db_lens_sql.dart';
 import 'package:kelola/domain/services/lens_memo.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
@@ -506,9 +505,6 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
             flavor: flavor,
           );
     final canEnable = lines != null && lines.isNotEmpty;
-    // One exact line per client call of the lens.
-    final callCount =
-        (id == ServiceId.postgres ? postgresLensCalls : mysqlLensCalls).length;
     final classicMissing =
         mayHelp &&
         host != null &&
@@ -550,10 +546,12 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
         ServiceRow(
           risk: RiskLevel.mutate,
           name: dbEnableSudoLabel,
+          // The flow writes kelola (its groups) and adds these lines to
+          // kelola-web.
           meta: kelolaSudoersPath,
           detail:
-              'Adds $callCount exact read-only lines, one per client call, '
-              'in kelola-web.',
+              'Adds ${lines.length} exact read-only lines, one per client '
+              'call, in kelola-web.',
           onTap: _busy ? null : _enableSudo,
         ),
         const SizedBox(height: 6),

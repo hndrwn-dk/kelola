@@ -569,14 +569,23 @@ void main() {
       expect(find.byTooltip('Copy'), findsWidgets);
       expect(find.text(dbSetupNotes(ServiceId.mariadb)), findsOneWidget);
       expect(find.widgetWithText(ServiceRow, dbEnableSudoLabel), findsOneWidget);
-      // One exact line per client call, all in kelola-web.
+      // The count is the lines the grant builds (one per client call),
+      // all in kelola-web. The flow also writes kelola, so that file is the
+      // meta.
+      final built = webGrantLines(
+        user: 'hendra',
+        id: ServiceId.mariadb,
+        binaries: _mariadb.binaries,
+        flavor: const ClassicSudo(1, 9, 15),
+      );
+      expect(built, hasLength(mysqlLensCalls.length));
       final enable = tester.widget<ServiceRow>(
         find.widgetWithText(ServiceRow, dbEnableSudoLabel),
       );
       expect(
         enable.detail,
-        'Adds ${mysqlLensCalls.length} exact read-only lines, one per '
-        'client call, in kelola-web.',
+        'Adds ${built.length} exact read-only lines, one per client call, '
+        'in kelola-web.',
       );
       expect(enable.meta, kelolaSudoersPath);
       expect(find.widgetWithText(ServiceRow, dbTryAgainLabel), findsOneWidget);
