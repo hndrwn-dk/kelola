@@ -19,6 +19,8 @@ import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/sudoers_install_script.dart';
+import 'package:kelola/domain/sudo/kelola_sudo_files.dart';
+import 'package:kelola/domain/sudo/sudo_flavor.dart';
 import 'package:kelola/domain/sudo/web_sudoers_grant.dart';
 
 /// M52 architecture pins: the service lenses stay read-only (apart from the
@@ -909,6 +911,55 @@ void main() {
         mysqlMarkerSql('version'),
         "SELECT 'kelola:version' FROM information_schema.ENGINES LIMIT 1",
       );
+    });
+
+    test('every generated database sudo command runs the client itself, '
+        'never a program that runs another one; Oracle MySQL gets none', () {
+      const wrappers = {
+        'env', 'sh', 'bash', 'dash', 'nice', 'nohup', 'timeout', 'stdbuf',
+        'xargs', 'sudo', 'su', 'runuser', 'setsid', 'chroot', 'ionice',
+        'taskset', 'time', 'busybox',
+      };
+      const classic = ClassicSudo(1, 9, 15);
+      var seen = 0;
+      for (final (id, bins) in [
+        (ServiceId.mariadb, const {'mariadb': '/usr/bin/mariadb'}),
+        (ServiceId.mariadb, const {'mysql': '/usr/bin/mysql'}),
+        (ServiceId.mysql, const {'mysql': '/usr/bin/mysql'}),
+        (ServiceId.postgres, const {'psql': '/usr/bin/psql'}),
+      ]) {
+        final client = dbLensClient(id, bins);
+        final calls = dbSudoCalls(id, client);
+        final lines = webGrantLines(
+          user: 'hendr',
+          id: id,
+          binaries: bins,
+          flavor: classic,
+        );
+        if (id == ServiceId.mysql) {
+          expect(calls, isEmpty);
+          expect(lines, isEmpty);
+          continue;
+        }
+        expect(lines, hasLength(calls.length), reason: '$id');
+        for (final argv in calls) {
+          final prog = argv.first.substring(argv.first.lastIndexOf('/') + 1);
+          expect(wrappers.contains(prog), isFalse, reason: argv.first);
+          expect(argv.first, client);
+        }
+        for (final l in lines) {
+          final cmd = kelolaSudoRuleCommand(l);
+          final prog = cmd.split(' ').first;
+          expect(
+            wrappers.contains(prog.substring(prog.lastIndexOf('/') + 1)),
+            isFalse,
+            reason: l,
+          );
+          expect(prog, client, reason: l);
+          seen++;
+        }
+      }
+      expect(seen, 2 * mysqlLensCalls.length + postgresLensCalls.length);
     });
 
     test('the client calls carry exactly the pinned SQL', () {

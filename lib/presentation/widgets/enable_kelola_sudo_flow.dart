@@ -12,6 +12,7 @@ import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/k8s/k8s_reader.dart';
 import 'package:kelola/domain/k8s/kubectl.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/probes/host_facts_probe.dart';
 import 'package:kelola/domain/probes/php_fpm_lens_probe.dart';
 import 'package:kelola/domain/probes/sudo_flavor_probe.dart';
@@ -173,10 +174,15 @@ Future<bool> runEnableKelolaSudoFlow({
   // One tap covers the lenses too (M52c, M53): their exact read lines go to
   // kelola-web with the same password, through the same host-side checks.
   final hostLenses = enableLensServices(cached, webService);
-  // M53 Decision 2: database lines on classic sudo only.
+  // M53 Decision 2: database lines on classic sudo only, and only for a
+  // database with a sudo leg (not Oracle MySQL).
   final dbClassicOnly =
       sudo is! ClassicSudo &&
-      hostLenses.any((s) => descriptorFor(s.id).family == ServiceFamily.database);
+      hostLenses.any(
+        (s) =>
+            descriptorFor(s.id).family == ServiceFamily.database &&
+            dbHasSudoLeg(s.id),
+      );
 
   // The exact lens lines the preview shows; anything else the host names
   // later is shown again before it is written.

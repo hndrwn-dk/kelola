@@ -121,13 +121,28 @@ String _mysqlScript(List<String> sections) => [
   ],
 ].join('; ');
 
+/// Whether [id]'s lens has a `sudo -n` leg. Oracle MySQL ([ServiceId.mysql])
+/// has none: it is read only through the login's own client config or
+/// socket auth. MariaDB and PostgreSQL have one.
+bool dbHasSudoLeg(ServiceId id) => id != ServiceId.mysql;
+
+/// The exact argv of each sudo-leg call for [id] with [client]
+/// ([dbLensClient]): [dbClientCalls] with `sudo: true`, or none when [id]
+/// has no sudo leg ([dbHasSudoLeg]). The sudo grant lines are built from
+/// this, so a service without a sudo leg gets no line.
+List<List<String>> dbSudoCalls(ServiceId id, String client) =>
+    dbHasSudoLeg(id)
+    ? dbClientCalls(dbEngineFor(id), client, sudo: true)
+    : const [];
+
 /// Shell condition: the host has no `sudo` command. Constant text.
 const dbSudoMissingCondition = '! command -v sudo >/dev/null 2>&1';
 
 /// M53 §8: one read-only exec behind the MariaDB / MySQL / PostgreSQL lens.
 /// No stored password, ever: the plain client first (`~/.my.cnf`,
-/// `~/.pgpass`, peer / unix_socket auth), then, only when [allowSudo], the
-/// same argv under `sudo -n` (`sudo -n -u postgres` for PostgreSQL). The
+/// `~/.pgpass`, peer / unix_socket auth), then, only when [allowSudo] and
+/// the service has a sudo leg ([dbHasSudoLeg]; not Oracle MySQL), the same
+/// argv under `sudo -n` (`sudo -n -u postgres` for PostgreSQL). The
 /// first of [dbClientCalls] picks the leg; the other calls run on that leg
 /// only, and their output is read as one.
 ///
@@ -151,6 +166,8 @@ class DbLensProbe extends Probe<DbLens> {
   final Map<String, String> binaries;
 
   /// Whether the `sudo -n` leg may run. False: no `sudo` in the command.
+  /// Ignored (always false) for a service without a sudo leg
+  /// ([dbHasSudoLeg]).
   final bool allowSudo;
 
   /// The service runs in a container: no lens yet (Decision 6).
@@ -191,7 +208,10 @@ class DbLensProbe extends Probe<DbLens> {
         '"\$C" ${argv.skip(1).map(shellSingleQuote).join(' ')}',
     ];
     final plain = calls(sudo: false);
-    final root = [for (final c in calls(sudo: true)) '$sudoPrefix $c'];
+    final sudoLeg = allowSudo && dbHasSudoLeg(id);
+    final root = sudoLeg
+        ? [for (final c in calls(sudo: true)) '$sudoPrefix $c']
+        : const <String>[];
     // The calls after the first, on the leg the first one chose.
     String rest(List<String> leg, String indent) => [
       for (final c in leg.skip(1))
@@ -207,7 +227,7 @@ class DbLensProbe extends Probe<DbLens> {
       'o=\$(${plain.first} 2>/dev/null </dev/null)',
       'case "\$o" in *kelola:version*) echo @leg=plain; out "\$o"'
           '${rest(plain, '')} ;;',
-      if (allowSudo) ...[
+      if (sudoLeg) ...[
         // Call 1 under sudo runs once: its rows, its stderr and its status
         // come from that one run, kept apart in files of a private (0700)
         // directory. The rows alone are printed; stderr only tells a

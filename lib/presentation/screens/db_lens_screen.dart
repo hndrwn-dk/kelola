@@ -29,6 +29,13 @@ const dbLongSession = Duration(seconds: 60);
 const dbTryAgainLabel = 'Try again with sudo';
 const dbEnableSudoLabel = 'Enable Kelola sudo';
 
+/// The retry for a service without a sudo leg (Oracle MySQL).
+const dbTryAgainPlainLabel = 'Try again';
+
+/// Oracle MySQL has no sudo leg ([dbHasSudoLeg]).
+const dbMysqlLoginOnlyCopy =
+    "Kelola reads MySQL only through your login's own access.";
+
 /// C4: no database sudo line on sudo-rs or an unknown sudo (Decision 2).
 const dbSudoRsCopy = 'Database rules need classic sudo; use the setup SQL.';
 
@@ -200,7 +207,9 @@ String dbNeedsAccessBody({
   final lead =
       'Kelola could not sign in to $label as your login (client config, '
       'peer or socket auth).';
-  final why = sudoMissing
+  final why = !dbHasSudoLeg(id)
+      ? ' $dbMysqlLoginOnlyCopy'
+      : sudoMissing
       ? ' sudo is not installed on this host.'
       : sudoRefused
       ? ' sudo asked for a password, and Kelola never prompts for one.'
@@ -305,7 +314,9 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
       });
       final leg = lens.leg;
       if (leg != null) await _rememberLeg(host, leg);
-      if (!host.readOnly && dbSudoLineMayHelp(lens, sudoTried: allowSudo)) {
+      if (!host.readOnly &&
+          dbHasSudoLeg(widget.service.id) &&
+          dbSudoLineMayHelp(lens, sudoTried: allowSudo)) {
         final flavor = await _readFlavor(host, facts);
         if (mounted) setState(() => _flavor = flavor);
       }
@@ -494,7 +505,9 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
     final id = widget.service.id;
     final login = host?.username ?? '';
     final refused = l.sudoRefused;
-    final mayHelp = dbSudoLineMayHelp(l, sudoTried: _sudoTried);
+    // No sudo leg (Oracle MySQL): no sudo line, no sudo retry.
+    final sudoLeg = dbHasSudoLeg(id);
+    final mayHelp = sudoLeg && dbSudoLineMayHelp(l, sudoTried: _sudoTried);
     final flavor = _flavor;
     final lines = host == null || !mayHelp || host.readOnly
         ? null
@@ -556,15 +569,24 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
         ),
         const SizedBox(height: 6),
       ],
-      ServiceRow(
-        risk: RiskLevel.read,
-        name: dbTryAgainLabel,
-        meta: id == ServiceId.postgres
-            ? 'sudo -n -u postgres'
-            : 'sudo -n',
-        detail: 'Reads the database through sudo socket auth.',
-        onTap: _busy ? null : _tryAgainWithSudo,
-      ),
+      if (sudoLeg)
+        ServiceRow(
+          risk: RiskLevel.read,
+          name: dbTryAgainLabel,
+          meta: id == ServiceId.postgres
+              ? 'sudo -n -u postgres'
+              : 'sudo -n',
+          detail: 'Reads the database through sudo socket auth.',
+          onTap: _busy ? null : _tryAgainWithSudo,
+        )
+      else
+        ServiceRow(
+          risk: RiskLevel.read,
+          name: dbTryAgainPlainLabel,
+          meta: 'login access',
+          detail: "Reads MySQL through your login's own access.",
+          onTap: _busy ? null : _tryAgainWithSudo,
+        ),
     ];
   }
 

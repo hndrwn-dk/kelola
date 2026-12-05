@@ -10,7 +10,6 @@ import 'package:kelola/domain/probes/php_fpm_lens_probe.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
-import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
@@ -175,7 +174,8 @@ enum WebGrantLineKind {
 ///   `<php-fpm> -t` and `<tail> -n 200 <error log>`; the tail line only
 ///   with the `-t` line, since both wait for the PHP-FPM config check.
 /// - MariaDB / MySQL: `<client> <args>` as root for each of
-///   `dbClientCalls(sudo: true)`; PostgreSQL:
+///   `dbSudoCalls` (none for Oracle MySQL, which has no sudo leg);
+///   PostgreSQL:
 ///   `ALL=(postgres) NOPASSWD: <psql> <args>` for each. One line per call
 ///   ([webDbGrantCommands]: none if any call is over [sudoersArgsMax]). The
 ///   client is the one `DbLensProbe` runs ([dbLensClient]); the argv is
@@ -313,9 +313,8 @@ List<_Entry> _webGrantEntries({
       if (client == null || !names.any((n) => isGrantableWebBinary(client, n))) {
         return const [];
       }
-      final cmds = webDbGrantCommands(
-        dbClientCalls(dbEngineFor(id), client, sudo: true),
-      );
+      // No line for a service without a sudo leg (Oracle MySQL).
+      final cmds = webDbGrantCommands(dbSudoCalls(id, client));
       if (cmds.isEmpty) return const [];
       if (id == ServiceId.postgres) runAs = 'postgres';
       for (final cmd in cmds) {

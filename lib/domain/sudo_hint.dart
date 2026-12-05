@@ -373,10 +373,21 @@ SudoHint _webServicesHint({required String user, String? service}) {
             '# $user ALL=(root) NOPASSWD: <php-fpm> -t\n'
             '# $user ALL=(root) NOPASSWD: <tail> -n 200 <error log>\n',
       );
-    case 'mariadb' || 'mysql' || 'postgres':
+    case 'mysql':
+      // Oracle MySQL has no sudo leg: nothing to add to sudoers.
+      return const SudoHint(
+        body:
+            "Kelola reads MySQL only through this login's own access (client "
+            'config or socket auth), so no sudo line is offered. Kelola never '
+            'stores a database password. A database admin can give this '
+            'login read access with the setup SQL in the lens.',
+        snippet:
+            '# No sudoers line for MySQL.\n'
+            '# Give this login its own read access with the setup SQL.\n',
+      );
+    case 'mariadb' || 'postgres':
       final (label, runAs, client) = switch (service) {
         'mariadb' => ('MariaDB', 'root', '<mariadb>'),
-        'mysql' => ('MySQL', 'root', '<mysql>'),
         _ => ('PostgreSQL', 'postgres', '<psql>'),
       };
       return SudoHint(

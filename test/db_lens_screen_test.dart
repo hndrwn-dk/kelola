@@ -45,6 +45,14 @@ const _mariadb = DetectedService(
   binaries: {'mariadb': '/usr/bin/mariadb'},
 );
 
+const _mysql = DetectedService(
+  id: ServiceId.mysql,
+  state: ServiceState.running,
+  unit: 'mysql.service',
+  version: '8.0.40',
+  binaries: {'mysql': '/usr/bin/mysql'},
+);
+
 const _postgres = DetectedService(
   id: ServiceId.postgres,
   state: ServiceState.running,
@@ -477,6 +485,38 @@ void main() {
     StatCard card(WidgetTester tester, String label) => tester
         .widgetList<StatCard>(find.byType(StatCard))
         .firstWhere((s) => s.label == label);
+
+    testWidgets('Oracle MySQL needs access: setup SQL and a plain Try again, '
+        'no sudo, no Enable', (tester) async {
+      final store = ServiceLensStore.memory();
+      pool.lensFor = (_) => _denied(id: ServiceId.mysql, sudoRefused: false);
+      await pumpLens(tester, service: _mysql, store: store);
+      // The probe never runs sudo for MySQL.
+      expect(pool.dbCommands.single, isNot(contains('sudo')));
+      final err = tester.widget<ActionableError>(find.byType(ActionableError));
+      expect(err.snippet, dbSetupSql(ServiceId.mysql, 'hendra'));
+      expect(err.body, contains(dbMysqlLoginOnlyCopy));
+      expect(err.body, isNot(contains('sudo')));
+      expect(
+        dbMysqlLoginOnlyCopy,
+        "Kelola reads MySQL only through your login's own access.",
+      );
+      expect(find.text(dbEnableSudoLabel), findsNothing);
+      expect(find.text(dbTryAgainLabel), findsNothing);
+      final again = tester.widget<ServiceRow>(
+        find.widgetWithText(ServiceRow, dbTryAgainPlainLabel),
+      );
+      expect(again.meta, isNot(contains('sudo')));
+      expect(pool.probes.whereType<SudoFlavorProbe>(), isEmpty);
+      // Try again reads once more, still without sudo.
+      await tester.tap(find.widgetWithText(ServiceRow, dbTryAgainPlainLabel));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(pool.dbCommands, hasLength(2));
+      expect(pool.dbCommands.last, isNot(contains('sudo')));
+      await dispose(tester);
+    });
 
     testWidgets('a read without a temporary file shows its own error and '
         'remembers no leg', (tester) async {

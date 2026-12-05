@@ -503,4 +503,20 @@ void main() {
       );
     });
   });
+
+  test('Oracle MySQL: read through the login only, no sudo line offered', () {
+    final hint = kelolaSudoHint(
+      user: 'hendra',
+      context: SudoHintContext.webServices(service: 'mysql'),
+    );
+    expect(hint.body, contains("only through this login's own access"));
+    expect(hint.body, isNot(contains('Enable Kelola sudo')));
+    expect(hint.snippet, isNot(contains('NOPASSWD')));
+    // MariaDB keeps its line.
+    final maria = kelolaSudoHint(
+      user: 'hendra',
+      context: SudoHintContext.webServices(service: 'mariadb'),
+    );
+    expect(maria.body, contains('Enable Kelola sudo'));
+  });
 }

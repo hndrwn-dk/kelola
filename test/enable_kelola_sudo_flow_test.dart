@@ -58,6 +58,13 @@ const _mariadb = DetectedService(
   binaries: {'mariadb': '/usr/bin/mariadb'},
 );
 
+const _mysql = DetectedService(
+  id: ServiceId.mysql,
+  state: ServiceState.running,
+  unit: 'mysql.service',
+  binaries: {'mysql': '/usr/bin/mysql'},
+);
+
 const _postgres = DetectedService(
   id: ServiceId.postgres,
   state: ServiceState.running,
@@ -377,6 +384,35 @@ void main() {
         await dispose(tester);
       },
     );
+
+    for (final flavor in <SudoFlavor>[
+      const ClassicSudo(1, 9, 15),
+      const SudoRs('0.2.13'),
+    ]) {
+      testWidgets('Oracle MySQL: no database line and no classic-sudo note '
+          '(${flavor.runtimeType})', (tester) async {
+        await tester.runAsync(
+          () => store.write(
+            host.id,
+            ServiceDetection(
+              services: const [_nginx, _mysql],
+              listeningPorts: const [],
+              readAt: DateTime.now().toUtc(),
+            ),
+          ),
+        );
+        pool.flavor = flavor;
+        await pumpLauncher(tester, current: _mysql);
+        expect(find.textContaining('/usr/bin/mysql'), findsNothing);
+        expect(find.text(enableDbClassicOnlyCopy), findsNothing);
+        await applyAll(tester);
+        final ids = pool.probes
+            .whereType<WebSudoersGrantProbe>()
+            .map((g) => g.grant.id);
+        expect(ids, isNot(contains(ServiceId.mysql)));
+        await dispose(tester);
+      });
+    }
 
     testWidgets('an unknown sudo gets no database line either', (tester) async {
       pool.flavor = const UnknownSudo();

@@ -4366,6 +4366,7 @@ cp "\$src" "\$dst"''');
         }),
         '/usr/bin/mariadb',
       );
+      // Oracle MySQL has no sudo leg: no line, no grant.
       expect(
         webGrantLines(
           user: 'hendr',
@@ -4373,11 +4374,21 @@ cp "\$src" "\$dst"''');
           binaries: const {'mysql': '/usr/bin/mysql'},
           flavor: classic,
         ),
-        [for (final c in mysqlCmd('/usr/bin/mysql')) '$_prefix$c'],
+        isEmpty,
       );
+      expect(
+        WebSudoersGrant.tryCreate(
+          user: 'hendr',
+          id: ServiceId.mysql,
+          binaries: const {'mysql': '/usr/bin/mysql'},
+          flavor: classic,
+        ),
+        isNull,
+      );
+      // A MariaDB host that ships only `mysql` keeps its lines.
       final g = WebSudoersGrant.tryCreate(
         user: 'hendr',
-        id: ServiceId.mysql,
+        id: ServiceId.mariadb,
         binaries: const {'mysql': '/usr/bin/mysql'},
         flavor: classic,
       )!;
@@ -4420,7 +4431,6 @@ cp "\$src" "\$dst"''');
           'PHP-FPM',
         ),
         (ServiceId.mariadb, const {'mariadb': '/usr/bin/mariadb'}, 'MariaDB'),
-        (ServiceId.mysql, const {'mysql': '/usr/bin/mysql'}, 'MySQL'),
         (ServiceId.postgres, const {'psql': '/usr/bin/psql'}, 'PostgreSQL'),
       ];
       for (final (id, bins, label) in cases) {
@@ -4729,7 +4739,8 @@ cp "\$src" "\$dst"''');
       ];
       expect(
         lines,
-        hasLength(5 + 3 + 2 + 2 * mysqlLensCalls.length + postgresLensCalls.length),
+        // Oracle MySQL adds no line.
+        hasLength(5 + 3 + 2 + mysqlLensCalls.length + postgresLensCalls.length),
       );
       final dir = await Directory.systemTemp.createTemp('kelola_visudo');
       addTearDown(() => dir.delete(recursive: true));

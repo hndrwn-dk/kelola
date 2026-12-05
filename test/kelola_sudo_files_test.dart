@@ -289,8 +289,9 @@ void main() {
       ).readAsStringSync();
       expect(listing, contains(r"'epoch'\,now()"));
       final c = parseSudoListingCommands(listing);
-      expect(c, hasLength(19));
-      expect(c.where(isKelolaSudoCommand), hasLength(19));
+      // MariaDB and PostgreSQL lines; Oracle MySQL has none.
+      expect(c, hasLength(16));
+      expect(c.where(isKelolaSudoCommand), hasLength(16));
       expect(c.map(describeKelolaSudoRule).skip(5), [
         'Test the Apache config',
         'Print the Apache vhosts',
@@ -299,8 +300,6 @@ void main() {
         'Read the last 200 lines of /var/log/php8.3-fpm.log',
         for (var i = 0; i < 3; i++)
           'Read MariaDB status (metadata only)${_part(i, 3)}',
-        for (var i = 0; i < 3; i++)
-          'Read MySQL or MariaDB status (metadata only)${_part(i, 3)}',
         // E3: the listing drops the runas, so it is not claimed.
         for (var i = 0; i < 3; i++)
           'Read PostgreSQL status (metadata only)${_part(i, 3)}',
