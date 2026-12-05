@@ -4373,7 +4373,10 @@ cp "\$src" "\$dst"''');
           binaries: const {'mysql': '/usr/bin/mysql'},
           flavor: classic,
         ),
-        [for (final c in mysqlCmd('/usr/bin/mysql')) '$_prefix$c'],
+        [
+          for (final a in dbSudoCalls(ServiceId.mysql, '/usr/bin/mysql'))
+            '$_prefix${sudoersEscapeArgs(a)}',
+        ],
       );
       final g = WebSudoersGrant.tryCreate(
         user: 'hendr',
@@ -4382,12 +4385,14 @@ cp "\$src" "\$dst"''');
         flavor: classic,
       )!;
       expect(g.lines, hasLength(mysqlLensCalls.length));
-      // Root reads no option files and loads no local files.
+      // Root's client runs with root's home, reads no option files and
+      // loads no local files.
       for (final l in g.lines) {
         expect(
           l,
           startsWith(
-            '$_prefix/usr/bin/mysql --no-defaults '
+            '$_prefix'
+            r'/usr/bin/env HOME\=/root /usr/bin/mysql --no-defaults '
             r'--local-infile\=0 -B ',
           ),
         );
@@ -4395,19 +4400,25 @@ cp "\$src" "\$dst"''');
       expect(g.lineKinds, everyElement(WebGrantLineKind.db));
       expect(g.linePaths, everyElement(isNull));
       expect(g.configTestBinary, isNull);
-      expect(g.binaries, ['/usr/bin/mysql']);
+      // Both programs go through the host-side trust walk.
+      expect(g.binaries, ['/usr/bin/env', '/usr/bin/mysql']);
       // The exact argv of each call the lens runs under sudo -n.
       expect(
         [for (final l in g.lines) sudoersUnescapeArgs(kelolaSudoRuleCommand(l))],
         [
-          for (final a in dbClientCalls(
-            DbEngine.mysqlFamily,
-            '/usr/bin/mysql',
-            sudo: true,
-          ))
+          for (final a in dbSudoCalls(ServiceId.mysql, '/usr/bin/mysql'))
             a.join(' '),
         ],
       );
+      // MariaDB: the client itself, no env.
+      final m = WebSudoersGrant.tryCreate(
+        user: 'hendr',
+        id: ServiceId.mariadb,
+        binaries: const {'mariadb': '/usr/bin/mariadb'},
+        flavor: classic,
+      )!;
+      expect(m.binaries, ['/usr/bin/mariadb']);
+      expect(m.lines.join('\n'), isNot(contains('HOME')));
     });
 
     test('E2: the grant audit title names the service', () {

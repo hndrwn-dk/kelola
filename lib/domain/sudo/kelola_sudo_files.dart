@@ -8,6 +8,7 @@ import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
 import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/php_fpm.dart';
+import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
 import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/sudoers_install_script.dart';
@@ -65,15 +66,13 @@ const kelolaSudoRuleTokenMax = 120;
 
 /// What the user types to remove [line] (E1): its command, or for a Kelola
 /// database lens line ([_kelolaDbRule]) over [kelolaSudoRuleTokenMax]
-/// characters the program's name (`psql`, `mariadb`, `mysql`). Every other
-/// rule, however long, keeps its whole command.
+/// characters the client's name (`psql`, `mariadb`, `mysql`, also for a
+/// line that runs `mysql` through env). Every other rule, however long,
+/// keeps its whole command.
 String kelolaSudoRuleConfirmToken(String line) {
   final cmd = kelolaSudoRuleCommand(line);
-  if (cmd.length <= kelolaSudoRuleTokenMax || _kelolaDbRule(cmd) == null) {
-    return cmd;
-  }
-  final bin = cmd.split(' ').first;
-  return bin.substring(bin.lastIndexOf('/') + 1);
+  if (cmd.length <= kelolaSudoRuleTokenMax) return cmd;
+  return _kelolaDbRule(cmd)?.name ?? cmd;
 }
 
 /// The run-as user of a file line (`<user> ALL=(<runas>) NOPASSWD: …`), or
@@ -86,31 +85,41 @@ String? _ruleRunAs(String line) {
 
 /// M53 Decision 2: which database lens line [command] is (file text with
 /// its sudoers escapes, or a listing's), or null. Only the exact argv of
-/// one of the calls `DbLensProbe` runs ([dbClientCalls]), for a client in
-/// [webGrantSystemDirs], counts; [part] is that call's place (1-based) of
-/// [parts].
-({DbEngine engine, String name, int part, int parts})? _kelolaDbRule(
-  String command,
-) {
+/// one of the calls `DbLensProbe` runs under sudo ([dbSudoCalls]), for a
+/// client in [webGrantSystemDirs], counts; [part] is that call's place
+/// (1-based) of [parts]. [viaEnv]: Oracle MySQL's line, which runs
+/// `mysql` through `/usr/bin/env HOME=/root`.
+({DbEngine engine, String name, int part, int parts, bool viaEnv})?
+_kelolaDbRule(String command) {
   final plain = sudoersUnescapeArgs(command.trim());
-  final sp = plain.indexOf(' ');
+  final envHead = '$dbMysqlEnv $dbMysqlHome ';
+  final viaEnv = plain.startsWith(envHead);
+  final rest = viaEnv ? plain.substring(envHead.length) : plain;
+  final sp = rest.indexOf(' ');
   if (sp < 0) return null;
-  final bin = plain.substring(0, sp);
+  final bin = rest.substring(0, sp);
   final i = bin.lastIndexOf('/');
   if (i <= 0 || !webGrantSystemDirs.contains(bin.substring(0, i))) {
     return null;
   }
   final name = bin.substring(i + 1);
-  final engine = switch (name) {
-    'mariadb' || 'mysql' => DbEngine.mysqlFamily,
-    'psql' => DbEngine.postgres,
+  final id = switch (name) {
+    'mysql' when viaEnv => ServiceId.mysql,
+    'mariadb' || 'mysql' when !viaEnv => ServiceId.mariadb,
+    'psql' when !viaEnv => ServiceId.postgres,
     _ => null,
   };
-  if (engine == null) return null;
-  final calls = dbClientCalls(engine, bin, sudo: true);
+  if (id == null) return null;
+  final calls = dbSudoCalls(id, bin);
   for (final (i, argv) in calls.indexed) {
     if (argv.join(' ') == plain) {
-      return (engine: engine, name: name, part: i + 1, parts: calls.length);
+      return (
+        engine: dbEngineFor(id),
+        name: name,
+        part: i + 1,
+        parts: calls.length,
+        viaEnv: viaEnv,
+      );
     }
   }
   return null;
@@ -172,9 +181,10 @@ bool isKelolaSudoCommand(String command) {
   if (i <= 0) return false;
   if (!webGrantSystemDirs.contains(bin.substring(0, i))) return false;
   final name = bin.substring(i + 1);
-  // M53: a database client counts only with the lens's exact argv; any
-  // other mysql / psql rule is someone else's.
-  if (const {'mariadb', 'mysql', 'psql'}.contains(name)) {
+  // M53: a database client (or env running Oracle MySQL's) counts only
+  // with the lens's exact argv; any other mysql / psql / env rule is
+  // someone else's.
+  if (const {'mariadb', 'mysql', 'psql', 'env'}.contains(name)) {
     return _kelolaDbRule(c) != null;
   }
   return _kelolaBinaryNames.contains(name) || isPhpFpmBinaryName(name);
@@ -200,7 +210,9 @@ String describeKelolaSudoRule(String lineOrCommand) {
       return 'Read PostgreSQL status (metadata only)$part';
     }
     if (db.engine == DbEngine.mysqlFamily && (runAs ?? 'root') == 'root') {
-      // The SQL is the same for both; only `mariadb` names the server.
+      // The SQL is the same for both; `mariadb` names the server, and so
+      // does the env-run client only MySQL's lines use.
+      if (db.viaEnv) return 'Read MySQL status (metadata only)$part';
       return db.name == 'mariadb'
           ? 'Read MariaDB status (metadata only)$part'
           : 'Read MySQL or MariaDB status (metadata only)$part';

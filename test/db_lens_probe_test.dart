@@ -427,6 +427,38 @@ void main() {
       );
     });
 
+    test('MySQL: the sudo leg runs the client through env with HOME fixed '
+        'to /root; MariaDB and PostgreSQL do not', () {
+      expect(dbMysqlEnv, '/usr/bin/env');
+      expect(dbMysqlHome, 'HOME=/root');
+      final mysql = dbSudoCalls(ServiceId.mysql, '/usr/bin/mysql');
+      final plain =
+          dbClientCalls(DbEngine.mysqlFamily, '/usr/bin/mysql', sudo: true);
+      expect(mysql, [
+        for (final a in plain) [dbMysqlEnv, dbMysqlHome, ...a],
+      ]);
+      expect(
+        dbSudoCalls(ServiceId.mariadb, '/usr/bin/mariadb'),
+        dbClientCalls(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true),
+      );
+      expect(
+        dbSudoCalls(ServiceId.postgres, '/usr/bin/psql'),
+        dbClientCalls(DbEngine.postgres, '/usr/bin/psql', sudo: true),
+      );
+
+      final c = cmd(ServiceId.mysql, binaries: const {'mysql': '/usr/bin/mysql'});
+      final calls = sudoCalls(c).toList();
+      expect(calls, isNotEmpty);
+      for (final s in calls) {
+        expect(s, startsWith("sudo -n '/usr/bin/env' 'HOME=/root' \"\$C\" "),
+            reason: s);
+      }
+      // The plain leg never goes through env.
+      expect(c, isNot(contains("o=\$('/usr/bin/env'")));
+      final maria = cmd(ServiceId.mariadb, binaries: _mariadbBins);
+      expect(maria, isNot(contains('HOME=/root')));
+    });
+
     test('Postgres sudo runs as postgres', () {
       final c = cmd(ServiceId.postgres, binaries: const {'psql': '/usr/bin/psql'});
       final calls = sudoCalls(c).toList();
@@ -483,10 +515,11 @@ void main() {
         (ServiceId.postgres, DbEngine.postgres, 'psql'),
       ]) {
         final c = cmd(id);
+        // The arguments after the client.
         String args(List<String> argv) =>
-            argv.skip(1).map(shellSingleQuote).join(' ');
+            argv.skip(argv.indexOf(client) + 1).map(shellSingleQuote).join(' ');
         final plain = dbClientCalls(engine, client, sudo: false);
-        final root = dbClientCalls(engine, client, sudo: true);
+        final root = dbSudoCalls(id, client);
         final plainLeg = c.indexOf('echo @leg=plain');
         final sudoLeg = c.indexOf('echo @leg=sudo');
         expect(c.indexOf(args(plain.first)), lessThan(plainLeg));
@@ -501,8 +534,9 @@ void main() {
         // Call 1 under sudo runs once: its rows, its stderr (to tell a
         // refusal) and its status all come from that one run. The rest run
         // once each, only after the sudo leg is chosen.
-        final sudoCmd =
-            engine == DbEngine.postgres ? 'sudo -n -u postgres' : 'sudo -n';
+        final sudoCmd = engine == DbEngine.postgres
+            ? 'sudo -n -u postgres'
+            : "sudo -n '/usr/bin/env' 'HOME=/root'";
         expect(
           '$sudoCmd "\$C" ${args(root.first)} '.allMatches(c),
           hasLength(1),
@@ -607,6 +641,7 @@ FAKE_ROOT=1 exec "$@"
           exe(client, '''#!/bin/sh
 case "\$*" in *kelola:version*) n=1 ;; *kelola:sizes*) n=3 ;; *) n=2 ;; esac
 printf '%s\n' "\$@" > "\$D/argv\$n\${FAKE_ROOT:+.root}"
+printf '%s\n' "\$HOME" > "\$D/home\$n\${FAKE_ROOT:+.root}"
 { [ "\$CLIENT_MODE" = firstonly ] || [ "\$CLIENT_MODE" = rootfirst ]; } && [ \$n != 1 ] && { echo "ERROR 2013 (HY000): Lost connection" >&2; exit 1; }
 [ "\$CLIENT_MODE" = rootwarn ] && [ -n "\$FAKE_ROOT" ] && echo "Warning: a client warning" >&2
 if [ "\$CLIENT_MODE" = ok ] || [ "\$CLIENT_MODE" = firstonly ] || { { [ "\$CLIENT_MODE" = rootonly ] || [ "\$CLIENT_MODE" = rootfirst ] || [ "\$CLIENT_MODE" = rootwarn ]; } && [ -n "\$FAKE_ROOT" ]; }; then
@@ -747,6 +782,21 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
           expect(argv(i + 1, root: true), root[i]);
           expect(root[i].take(2), ['--no-defaults', '--local-infile=0']);
         }
+      });
+
+      test('MySQL sudo leg: every call runs with HOME=/root, whatever home '
+          'sudo passes on; the plain leg keeps the login\'s', () async {
+        final l = await run(ServiceId.mysql, client: 'rootonly');
+        expect(l.leg, DbAccess.sudo);
+        String? home(int n, {bool root = false}) {
+          final f = File('${dir.path}/home$n${root ? '.root' : ''}');
+          return f.existsSync() ? f.readAsStringSync().trim() : null;
+        }
+
+        for (final n in [1, 2, 3]) {
+          expect(home(n, root: true), '/root', reason: 'call $n');
+        }
+        expect(home(1), isNot('/root'));
       });
 
       test('postgres root only: sudo -u postgres, exact argv per call',
