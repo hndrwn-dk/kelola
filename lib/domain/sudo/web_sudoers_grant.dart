@@ -10,7 +10,6 @@ import 'package:kelola/domain/probes/php_fpm_lens_probe.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
-import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
