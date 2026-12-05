@@ -459,6 +459,26 @@ void main() {
       expect(maria, isNot(contains('HOME=/root')));
     });
 
+    test('the sudo leg cleans its temporary directory on exit and on a '
+        'signal; no directory is its own leg', () {
+      for (final id in [ServiceId.mysql, ServiceId.postgres]) {
+        final c = cmd(id);
+        final mk = c.indexOf(r't=$(mktemp -d 2>/dev/null)');
+        final trap = c.indexOf(r'''trap 'rm -rf "$t"' EXIT INT TERM HUP''');
+        expect(mk, greaterThan(0), reason: '$id');
+        expect(trap, greaterThan(mk), reason: '$id');
+        // The trap is set before the sudo call writes into the directory.
+        expect(trap, lessThan(c.indexOf(r'>"$t/o" 2>"$t/e"')), reason: '$id');
+        expect(c, contains('else echo @leg=error; fi'), reason: '$id');
+        // No temporary directory never reads as denied.
+        expect(
+          c.indexOf('@leg=error'),
+          greaterThan(c.indexOf(r'>"$t/o" 2>"$t/e"')),
+          reason: '$id',
+        );
+      }
+    });
+
     test('Postgres sudo runs as postgres', () {
       final c = cmd(ServiceId.postgres, binaries: const {'psql': '/usr/bin/psql'});
       final calls = sudoCalls(c).toList();

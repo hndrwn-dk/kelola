@@ -109,6 +109,10 @@ class DbFinding {
 /// [DbLens.sectionErrors] when no leg reached the database.
 const dbNeedsAccess = 'Needs database access';
 
+/// The sudo leg had no temporary directory for its output (`@leg=error`):
+/// nothing was read, and nothing says access is missing.
+const dbTempFileError = 'Could not read the database (temporary file)';
+
 /// The service runs in a container (Decision 6).
 const dbInContainer = 'in a container · lens not available yet';
 

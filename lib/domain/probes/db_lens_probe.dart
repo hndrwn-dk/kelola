@@ -241,21 +241,26 @@ class DbLensProbe extends Probe<DbLens> {
         // come from that one run, kept apart in files of a private (0700)
         // directory. The rows alone are printed; stderr only tells a
         // refusal from a server that said no.
-        '*) o=; e=; r=1; t=\$(mktemp -d 2>/dev/null)',
+        // A host without sudo is told apart first (E4): no grant can help
+        // there, and nothing runs.
+        '*) if $dbSudoMissingCondition; then echo @leg=nosudobin',
+        // The directory goes on exit or on a signal too; the script goes on
+        // after a signal, and later reads simply find nothing. No directory
+        // is its own leg (`error`), never `denied`.
+        '  else o=; e=; r=1; t=\$(mktemp -d 2>/dev/null) || t=',
         '  if [ -n "\$t" ] && [ -d "\$t" ]; then',
+        '    trap \'rm -rf "\$t"\' EXIT INT TERM HUP',
         '    ${root.first} >"\$t/o" 2>"\$t/e" </dev/null; r=\$?',
         '    o=\$(cat "\$t/o" 2>/dev/null); e=\$(cat "\$t/e" 2>/dev/null)',
-        '    rm -rf "\$t"',
-        '  fi',
-        '  case "\$o" in *kelola:version*) echo @leg=sudo; out "\$o"'
-            '${rest(root, '  ')} ;;',
+        '    rm -rf "\$t"; trap - EXIT INT TERM HUP',
+        '    case "\$o" in *kelola:version*) echo @leg=sudo; out "\$o"'
+            '${rest(root, '    ')} ;;',
         // No version: sudo refused, or it ran and the server said no. Only
         // sudo's own lines tell which.
-        // A host without sudo is told apart (E4): no grant can help there.
-        '  *) if $dbSudoMissingCondition; then echo @leg=nosudobin; '
-            'elif ${webSudoRefusedCondition('r', 'e')}; then '
+        '    *) if ${webSudoRefusedCondition('r', 'e')}; then '
             'echo @leg=nosudo; else echo @leg=denied; fi ;;',
-        '  esac ;;',
+        '    esac',
+        '  else echo @leg=error; fi; fi ;;',
       ] else
         '*) echo @leg=denied ;;',
       'esac',

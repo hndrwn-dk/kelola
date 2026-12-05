@@ -442,6 +442,17 @@ void main() {
       }
     });
 
+    test('no temporary file for the sudo leg: no leg, a neutral read error '
+        'on every section, never "needs access"', () {
+      final lens = parse('@leg=error\n');
+      expect(lens.leg, isNull);
+      expect(lens.sudoRefused, isFalse);
+      expect(lens.sudoMissing, isFalse);
+      expect(lens.sectionErrors.keys.toSet(), DbLensSection.values.toSet());
+      expect(lens.sectionErrors.values.toSet(), {dbTempFileError});
+      expect(dbTempFileError, 'Could not read the database (temporary file)');
+    });
+
     test('container: no leg, lens not available yet', () {
       final lens = parse('@leg=container\n');
       expect(lens.leg, isNull);

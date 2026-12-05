@@ -24,6 +24,7 @@ import 'package:kelola/domain/probes/probe_scope.dart';
 import 'package:kelola/domain/probes/sudo_flavor_probe.dart';
 import 'package:kelola/domain/probes/sudoers_install_probe.dart';
 import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/db_lens_parser.dart';
 import 'package:kelola/domain/services/db_lens_sql.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
 import 'package:kelola/domain/services/lens_memo.dart';
@@ -476,6 +477,25 @@ void main() {
     StatCard card(WidgetTester tester, String label) => tester
         .widgetList<StatCard>(find.byType(StatCard))
         .firstWhere((s) => s.label == label);
+
+    testWidgets('a read without a temporary file shows its own error and '
+        'remembers no leg', (tester) async {
+      final store = ServiceLensStore.memory();
+      pool.lensFor = (_) => parseDbLens(
+        '@leg=error\n',
+        id: ServiceId.mariadb,
+        now: DateTime.utc(2026, 12, 1),
+        unitState: 'active',
+      );
+      await pumpLens(tester, store: store);
+      expect(find.textContaining(dbTempFileError), findsWidgets);
+      expect(find.text(dbNeedsAccess), findsNothing);
+      expect(
+        (await store.readMemo(host.id))?.dbAccess[ServiceId.mariadb],
+        isNull,
+      );
+      await dispose(tester);
+    });
 
     testWidgets('RF2: first open tries sudo; denied is remembered; the next '
         'open does not try sudo; pull-to-refresh does', (tester) async {
