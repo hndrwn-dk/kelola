@@ -283,6 +283,11 @@ echo "sudo: a password is required" >&2; exit 1
 [ "$1" = -t ] || exit 9
 echo "NOTICE: configuration file x test is successful" >&2
 ''');
+      // The machine's own processes never reach the run: `ps` prints only
+      // the rows a test puts in ps.out (none by default).
+      exe('ps', '#!/bin/sh\n'
+          '[ -f "${dir.path}/ps.out" ] && cat "${dir.path}/ps.out"\n'
+          'exit 0\n');
     });
     tearDown(() => dir.deleteSync(recursive: true));
 
@@ -356,6 +361,19 @@ echo "NOTICE: configuration file x test is successful" >&2
       final l = await runLens();
       expect(l.sectionErrors.keys, isNot(contains(PhpFpmSection.pools)));
       expect(l.pools.map((p) => p.name), ['www']);
+    });
+
+    test('workers come from the fixture ps rows only', () async {
+      File('${dir.path}/ps.out').writeAsStringSync(
+        '100 1 3600 20000 php-fpm: master process '
+        '(/etc/php/8.3/fpm/php-fpm.conf)\n'
+        '101 100 3600 15000 php-fpm: pool www\n'
+        '102 100 3600 15000 php-fpm: pool www\n',
+      );
+      final l = await runLens();
+      expect(l.masterPid, 100);
+      expect(l.pools.map((p) => p.name), ['www']);
+      expect(l.pools.single.workers, 2);
     });
   });
 }
