@@ -432,6 +432,7 @@ const _pgSectionOf = {
   'version': DbLensSection.version,
   'conns': DbLensSection.connections,
   'activity': DbLensSection.sessions,
+  'replication': DbLensSection.replication,
   'recovery': DbLensSection.replication,
   'sizes': DbLensSection.sizes,
   'dbstat': DbLensSection.cache,

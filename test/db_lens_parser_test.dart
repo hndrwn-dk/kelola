@@ -498,6 +498,25 @@ void main() {
     }
   });
 
+  test('Postgres replication rows without their done row are a section '
+      'error even when recovery completes', () {
+    final out = [
+      '@leg=plain',
+      '|kelola:version',
+      '|16.4',
+      '|kelola:version:done',
+      '|kelola:replication',
+      '|2|',
+      '|kelola:recovery',
+      '|f||0',
+      '|kelola:recovery:done',
+    ].join('\n');
+    final lens = parse(out, id: ServiceId.postgres);
+    expect(lens.inRecovery, isFalse);
+    expect(lens.downstreamReplicas, isNull);
+    expect(lens.sectionErrors[DbLensSection.replication], dbNotAvailable);
+  });
+
   group('RF3: host text cannot forge a section', () {
     test('Postgres query text holding a marker', () {
       final out = [
