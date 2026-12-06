@@ -1454,12 +1454,14 @@ cp "\$src" "\$dst"''');
       expect(
         () => probe.parse('$webGrantUntrustedMarker $b64\n', '', 5),
         throwsA(
-          isA<KelolaException>().having(
-            (e) => e.message,
-            'message',
-            'Not granted: /usr/sbin/nginx is not root-owned or is writable '
-                'by others.',
-          ),
+          isA<WebGrantUntrustedException>()
+              .having((e) => e.binary, 'binary', '/usr/sbin/nginx')
+              .having(
+                (e) => e.message,
+                'message',
+                'Not granted: /usr/sbin/nginx is not root-owned or is '
+                    'writable by others.',
+              ),
         ),
       );
       // Even with exit 0 and the OK marker, an untrusted binary fails.

@@ -12,6 +12,7 @@ import 'package:kelola/data/keystore/hardware_signer.dart';
 import 'package:kelola/data/services/service_lens_store.dart';
 import 'package:kelola/data/ssh/host_key_policy.dart';
 import 'package:kelola/data/ssh/session_pool.dart';
+import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/facts/enums.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/files/sftp_port.dart';
@@ -324,7 +325,13 @@ void main() {
           '$_p/usr/bin/tail -n 200 /var/log/php8.3-fpm.log',
         ]);
         expect(pool.probes.whereType<PhpFpmLensProbe>(), hasLength(1));
+        // The read that finds the log path never falls back to sudo.
+        expect(
+          pool.probes.whereType<PhpFpmLensProbe>().single.allowSudo,
+          isFalse,
+        );
         expect(pool.probes.whereType<WebLensProbe>(), hasLength(1));
+        expect(find.text('sudoers installed · verified'), findsOneWidget);
         // Each write used the one password, from stdin only.
         expect(pool.grantStdins.toSet(), {utf8.encode('s3cret\n').join(',')});
         await dispose(tester);
@@ -528,6 +535,37 @@ void main() {
       });
     });
 
+    for (final error in <Object>[
+      StateError('connection reset'),
+      KelolaException('timed out'),
+    ]) {
+      testWidgets('a lens rule write that fails (${error.runtimeType}) is '
+          'not reported as verified, and says where to check', (tester) async {
+        pool.flavor = const ClassicSudo(1, 9, 15);
+        pool.grantErrors = {ServiceId.phpFpm: error};
+        await pumpLauncher(tester);
+        await applyAll(tester);
+        expect(find.text('sudoers installed · verified'), findsNothing);
+        expect(find.text(enableLensUnconfirmedSnack), findsOneWidget);
+        expect(
+          find.textContaining(
+            'PHP-FPM: could not confirm its lens rules in '
+            '$kelolaWebSudoersPath.',
+            findRichText: true,
+          ),
+          findsOneWidget,
+        );
+        // nginx's lines still went in.
+        expect(
+          pool.probes
+              .whereType<WebSudoersGrantProbe>()
+              .map((g) => g.grant.id),
+          contains(ServiceId.nginx),
+        );
+        await dispose(tester);
+      });
+    }
+
     testWidgets('a refused PHP-FPM unit gate says which unit and why', (
       tester,
     ) async {
@@ -568,6 +606,7 @@ class _Pool extends SshSessionPool {
   final grantStdins = <String>[];
   SudoFlavor flavor = const ClassicSudo(1, 9, 15);
   List<WebUnitRefusal> installRefusals = const [];
+  Map<ServiceId, Object> grantErrors = const {};
 
   @override
   Future<T> execute<T>(
@@ -608,6 +647,8 @@ class _Pool extends SshSessionPool {
     }
     if (probe is WebSudoersGrantProbe) {
       grantStdins.add((stdinBytes ?? const []).join(','));
+      final error = grantErrors[(probe as WebSudoersGrantProbe).grant.id];
+      if (error != null) throw error;
       return probe.parse(webGrantOkMarker, '', 0);
     }
     throw StateError('unexpected probe ${probe.runtimeType}');

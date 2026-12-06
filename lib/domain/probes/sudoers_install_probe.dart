@@ -112,7 +112,7 @@ class WebSudoersGrantProbe extends Probe<WebGrantResult> {
   WebGrantResult parse(String stdout, String stderr, int exitCode) {
     final untrusted = webGrantUntrustedBinary(stdout);
     if (untrusted != null) {
-      throw KelolaException(webGrantUntrustedCopy(untrusted));
+      throw WebGrantUntrustedException(untrusted);
     }
     final skipped = webGrantSkippedPaths(stdout);
     final config = webGrantConfigRefusal(stdout);

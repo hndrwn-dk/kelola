@@ -100,12 +100,19 @@ String _quotedGlob(String glob) {
 /// (`<tail> -n 200 <log>`) fall back to `sudo -n`, with the same argv. Pool
 /// files, the main config and `ps` are plain reads.
 ///
+/// With [allowSudo] false (the Enable flow's read, which only needs the
+/// tail path and the error log path) nothing runs under sudo: a failed
+/// config test reads as `nosudo` and the log is read plainly.
+///
 /// Host output is printed with a `|` prefix; see [parsePhpFpmLens].
 class PhpFpmLensProbe extends Probe<PhpFpmLens> {
-  const PhpFpmLensProbe({required this.service});
+  const PhpFpmLensProbe({required this.service, this.allowSudo = true});
 
   /// The detected PHP-FPM ([ServiceId.phpFpm]).
   final DetectedService service;
+
+  /// Whether the config test and the log tail may fall back to `sudo -n`.
+  final bool allowSudo;
 
   @override
   String get auditTitle => 'Read PHP-FPM';
@@ -132,7 +139,10 @@ class PhpFpmLensProbe extends Probe<PhpFpmLens> {
     return [
       webSbinPathLine,
       'export LC_ALL=C',
-      r'try() { "$@" 2>/dev/null || sudo -n "$@" 2>/dev/null; }',
+      if (allowSudo)
+        r'try() { "$@" 2>/dev/null || sudo -n "$@" 2>/dev/null; }'
+      else
+        r'try() { "$@" 2>/dev/null; }',
       webOutShellFn,
       'B=${shellSingleQuote(bin)}',
       r'T=$(command -v tail 2>/dev/null); case "$T" in /*) ;; *) T=tail ;; esac',
@@ -145,9 +155,12 @@ class PhpFpmLensProbe extends Probe<PhpFpmLens> {
       // Plain first; on failure the same argv under sudo -n, whose output and
       // rc are reported. sudo refusing (not a config error) prints nosudo.
       r'if o=$("$B" -t 2>&1 </dev/null); then r=0; else',
-      r'  o=$(sudo -n "$B" -t 2>&1 </dev/null); r=$?',
-      "  if ${webSudoRefusedCondition('r', 'o')}; then r=nosudo; o=; fi",
-      r'  case "$r" in nosudo) ;; *) echo @elevated=1 ;; esac',
+      if (allowSudo) ...[
+        r'  o=$(sudo -n "$B" -t 2>&1 </dev/null); r=$?',
+        "  if ${webSudoRefusedCondition('r', 'o')}; then r=nosudo; o=; fi",
+        r'  case "$r" in nosudo) ;; *) echo @elevated=1 ;; esac',
+      ] else
+        '  r=nosudo; o=',
       'fi',
       r'out "$o"',
       r'echo "@rc=$r"',

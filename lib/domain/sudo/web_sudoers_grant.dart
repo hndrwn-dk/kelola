@@ -1868,6 +1868,15 @@ class WebGrantRefusedException extends KelolaException {
   final WebGrantConfigRefusal? config;
 }
 
+/// The host refused a web grant because [binary] is not trusted (not
+/// root-owned, or writable by others), so nothing was written.
+class WebGrantUntrustedException extends KelolaException {
+  WebGrantUntrustedException(this.binary)
+    : super(webGrantUntrustedCopy(binary));
+
+  final String binary;
+}
+
 /// `php-fpm`, `php8.3-fpm` / `php83-fpm`, `php-fpm83`: a PHP-FPM unit name
 /// without `.service`, whole name only.
 final _phpFpmUnit = RegExp(r'^(?:php-fpm|php\d+(?:\.\d+)?-fpm|php-fpm\d+)$');

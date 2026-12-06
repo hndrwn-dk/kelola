@@ -363,20 +363,21 @@ Future<bool> runEnableKelolaSudoFlow({
       if (installed.journalGroup == JournalGroupOutcome.added) {
         await _relearnJournalAccess(ref, host);
       }
+      var lensUnconfirmed = false;
       for (final service in lensServices) {
         if (!context.mounted) break;
-        notes.addAll(
-          await _installLensRules(
-            context: context,
-            ref: ref,
-            host: host,
-            facts: resolved,
-            sudo: sudo,
-            service: service,
-            previewed: previewed[service.id] ?? const [],
-            password: password.read,
-          ),
+        final lens = await _installLensRules(
+          context: context,
+          ref: ref,
+          host: host,
+          facts: resolved,
+          sudo: sudo,
+          service: service,
+          previewed: previewed[service.id] ?? const [],
+          password: password.read,
         );
+        notes.addAll(lens.notes);
+        if (!lens.confirmed) lensUnconfirmed = true;
       }
       if (k8sReader && context.mounted) {
         notes.addAll(
@@ -391,7 +392,13 @@ Future<bool> runEnableKelolaSudoFlow({
       }
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('sudoers installed · verified')),
+          SnackBar(
+            content: Text(
+              lensUnconfirmed
+                  ? enableLensUnconfirmedSnack
+                  : 'sudoers installed · verified',
+            ),
+          ),
         );
       }
       if (notes.isNotEmpty && context.mounted) {
@@ -433,6 +440,21 @@ Future<bool> runEnableKelolaSudoFlow({
     password.clear();
   }
 }
+
+/// The snackbar when the main file went in but a lens rule write failed or
+/// gave no answer, so those lines may or may not be on the host.
+const enableLensUnconfirmedSnack =
+    'sudoers installed · some lens rules not confirmed';
+
+/// The note for [service] when its lens rule write failed or gave no answer.
+GrantNote lensUnconfirmedNote(DetectedService service) => (
+  lead:
+      '${descriptorFor(service.id).label}: could not confirm its lens rules '
+      'in ',
+  path: kelolaWebSudoersPath,
+  tail:
+      '. Check Host details → Kelola sudo rules, or run Enable again.',
+);
 
 /// The STACK cache for [host]; empty when there is none.
 Future<List<DetectedService>> _cachedServices(WidgetRef ref, Host host) async {
@@ -552,9 +574,10 @@ List<GrantNote> journalGroupNotes(JournalGroupOutcome outcome, String login) {
 /// once and a second round adds what it found. A database line needs no
 /// read: one round. Only [previewed] lines and lines the user adds in
 /// [confirmExtraWebLensLines] are written. [password] is read before each
-/// write; null (cleared) stops. Returns what the host left out; a failure
-/// here never undoes the main file.
-Future<List<GrantNote>> _installLensRules({
+/// write; null (cleared) stops. Returns what the host left out, and
+/// `confirmed: false` when a write failed or gave no answer (with a
+/// [lensUnconfirmedNote]); a failure here never undoes the main file.
+Future<({List<GrantNote> notes, bool confirmed})> _installLensRules({
   required BuildContext context,
   required WidgetRef ref,
   required Host host,
@@ -597,7 +620,7 @@ Future<List<GrantNote>> _installLensRules({
           context: context,
           host: host,
           facts: facts,
-          probe: PhpFpmLensProbe(service: service),
+          probe: PhpFpmLensProbe(service: service, allowSudo: false),
         );
       }
     } catch (_) {
@@ -616,6 +639,7 @@ Future<List<GrantNote>> _installLensRules({
     );
   }
 
+  var confirmed = true;
   final approved = <String>{...previewed};
   final declined = <String>{};
   final installed = <String>{};
@@ -657,20 +681,31 @@ Future<List<GrantNote>> _installLensRules({
       notes
         ..clear()
         ..addAll(webGrantNotes(config: e.config, skipped: e.skipped));
-    } on KelolaException catch (e) {
-      // e.g. an untrusted binary: nothing installed for this lens.
+    } on WebGrantUntrustedException catch (e) {
+      // The host answered: an untrusted binary, nothing installed.
       notes
         ..clear()
         ..add((lead: e.message, path: '', tail: ''));
       break;
+    } on KelolaException catch (e) {
+      // e.g. a lost connection or a timeout: the host's answer is unknown,
+      // so the lines are not claimed.
+      notes
+        ..clear()
+        ..add((lead: e.message, path: '', tail: ''))
+        ..add(lensUnconfirmedNote(service));
+      confirmed = false;
+      break;
     } catch (_) {
+      notes.add(lensUnconfirmedNote(service));
+      confirmed = false;
       break;
     }
     installed.addAll(written.lines);
     // A full lens read already named the certificates and logs.
     if (read) break;
   }
-  return notes;
+  return (notes: notes, confirmed: confirmed);
 }
 
 /// Title of the sheet that shows lens lines found after the preview.

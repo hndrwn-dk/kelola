@@ -155,6 +155,23 @@ void main() {
       expect(c, contains('@rc='));
     });
 
+    test('allowSudo false (the Enable flow read): never runs sudo, a failed '
+        'config test reads as no sudo, the log path is still printed', () {
+      final plain = PhpFpmLensProbe(
+        service: _svc('php8.3-fpm.service', _both),
+        allowSudo: false,
+      );
+      expect(probe.allowSudo, isTrue);
+      final c = plain.command(_apt);
+      expect(RegExp(r'\bsudo\b').hasMatch(c), isFalse, reason: c);
+      expect(c, contains(r'"$B" -t'));
+      expect(c, isNot(contains('@elevated=1')));
+      expect(c, contains('r=nosudo'));
+      expect(c, contains(r'try "$T" -n 200 "$e"'));
+      expect(c, contains(r'echo "@path=$e"'));
+      expect(c, contains(r'''case "$T" in /*) printf '|tail %s\n' "$T" ;; esac'''));
+    });
+
     test('log read: try tail -n 200, path whitelisted', () {
       final c = probe.command(_apt);
       expect(c, contains(r'try "$T" -n 200 "$e"'));
