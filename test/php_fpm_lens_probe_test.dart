@@ -48,19 +48,25 @@ Iterable<String> _sudoCalls(String c) => RegExp(r'(?<![\w@=-])sudo\b[^\n]*')
     .allMatches(c.replaceAll(webSudoRefusedCondition('r', 'o'), ''))
     .map((m) => m.group(0)!);
 
-/// [script] with its pool globs ([phpFpmPaths]) moved under [root], so a run
-/// reads only the pool files a test puts there, whatever the machine holds.
+/// [script] with its pool globs, main config and default error log
+/// ([phpFpmPaths]) moved under [root], so a run reads only the files a test
+/// puts there, whatever the machine holds.
 String poolGlobsUnder(
   String script,
   String root,
   String? tag,
   HostFacts facts,
 ) {
+  final paths = phpFpmPaths(tag, facts);
   var s = script;
-  for (final g in phpFpmPaths(tag, facts).poolGlobs) {
+  for (final g in paths.poolGlobs) {
     final dir = g.substring(0, g.lastIndexOf('/') + 1);
     expect(s, contains(shellSingleQuote(dir)));
     s = s.replaceAll(shellSingleQuote(dir), shellSingleQuote('$root$dir'));
+  }
+  for (final f in [paths.mainConf, paths.defaultErrorLog]) {
+    expect(s, contains(shellSingleQuote(f)));
+    s = s.replaceAll(shellSingleQuote(f), shellSingleQuote('$root$f'));
   }
   return s;
 }
@@ -352,6 +358,10 @@ echo "NOTICE: configuration file x test is successful" >&2
       expect(l.sectionErrors.keys, contains(PhpFpmSection.pools));
       expect(l.pools, isEmpty);
       expect(l.toolPaths['tail'], startsWith('/'));
+      expect(
+        l.errorLogPath,
+        '${dir.path}/root/var/log/php8.3-fpm.log',
+      );
     });
 
     test('a pool file the fixture puts in place is the one read', () async {
@@ -366,7 +376,7 @@ echo "NOTICE: configuration file x test is successful" >&2
     test('workers come from the fixture ps rows only', () async {
       File('${dir.path}/ps.out').writeAsStringSync(
         '100 1 3600 20000 php-fpm: master process '
-        '(/etc/php/8.3/fpm/php-fpm.conf)\n'
+        '(${dir.path}/root/etc/php/8.3/fpm/php-fpm.conf)\n'
         '101 100 3600 15000 php-fpm: pool www\n'
         '102 100 3600 15000 php-fpm: pool www\n',
       );
