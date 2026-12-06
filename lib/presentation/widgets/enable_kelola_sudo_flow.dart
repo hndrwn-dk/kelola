@@ -175,7 +175,7 @@ Future<bool> runEnableKelolaSudoFlow({
   // kelola-web with the same password, through the same host-side checks.
   final hostLenses = enableLensServices(cached, webService);
   // M53 Decision 2: database lines on classic sudo only, and only for a
-  // database with a sudo leg (not Oracle MySQL).
+  // database with a sudo leg (PostgreSQL).
   final dbClassicOnly =
       sudo is! ClassicSudo &&
       hostLenses.any(

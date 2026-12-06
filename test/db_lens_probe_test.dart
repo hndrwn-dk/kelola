@@ -409,12 +409,13 @@ void main() {
       }
     });
 
-    test('allowSudo true: every sudo call is exactly sudo -n', () {
-      final c = cmd(ServiceId.mariadb, binaries: _mariadbBins);
+    test('allowSudo true: every sudo call is exactly sudo -n -u postgres',
+        () {
+      final c = cmd(ServiceId.postgres, binaries: const {'psql': '/usr/bin/psql'});
       final calls = sudoCalls(c).toList();
       expect(calls, isNotEmpty);
       for (final s in calls) {
-        expect(s, startsWith('sudo -n "\$C" '), reason: s);
+        expect(s, startsWith('sudo -n -u postgres "\$C" '), reason: s);
       }
       expect(c, contains('@leg=sudo'));
       expect(c, contains('@leg=nosudo'));
@@ -429,7 +430,7 @@ void main() {
 
     test('the sudo leg cleans its temporary directory on exit and on a '
         'signal; no directory is its own leg', () {
-      for (final id in [ServiceId.mariadb, ServiceId.postgres]) {
+      for (final id in [ServiceId.postgres]) {
         final c = cmd(id);
         final mk = c.indexOf(r't=$(mktemp -d 2>/dev/null)');
         final trap = c.indexOf(r'''trap 'rm -rf "$t"' EXIT INT TERM HUP''');
@@ -447,31 +448,32 @@ void main() {
       }
     });
 
-    test('Oracle MySQL has no sudo leg: no sudo argv, and its probe runs '
-        'the plain leg only whatever allowSudo says', () {
+    test('MariaDB and Oracle MySQL have no sudo leg: no sudo argv, and '
+        'their probe runs the plain leg only whatever allowSudo says', () {
       expect(dbHasSudoLeg(ServiceId.mysql), isFalse);
-      expect(dbHasSudoLeg(ServiceId.mariadb), isTrue);
+      expect(dbHasSudoLeg(ServiceId.mariadb), isFalse);
       expect(dbHasSudoLeg(ServiceId.postgres), isTrue);
       expect(dbSudoCalls(ServiceId.mysql, '/usr/bin/mysql'), isEmpty);
-      expect(
-        dbSudoCalls(ServiceId.mariadb, '/usr/bin/mariadb'),
-        dbClientCalls(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true),
-      );
+      expect(dbSudoCalls(ServiceId.mariadb, '/usr/bin/mariadb'), isEmpty);
+      expect(dbSudoCalls(ServiceId.mariadb, '/usr/bin/mysql'), isEmpty);
       expect(
         dbSudoCalls(ServiceId.postgres, '/usr/bin/psql'),
         dbClientCalls(DbEngine.postgres, '/usr/bin/psql', sudo: true),
       );
-      for (final allow in [true, false]) {
-        final c = cmd(
-          ServiceId.mysql,
-          binaries: const {'mysql': '/usr/bin/mysql'},
-          allowSudo: allow,
-        );
-        expect(c.contains('sudo'), isFalse, reason: '$allow');
-        expect(c, contains('@leg=plain'));
-        expect(c, contains('*) echo @leg=denied ;;'));
-        expect(c.contains('@leg=sudo'), isFalse);
-        expect(c.contains('mktemp'), isFalse);
+      for (final (id, bins) in [
+        (ServiceId.mysql, const {'mysql': '/usr/bin/mysql'}),
+        (ServiceId.mariadb, _mariadbBins),
+        (ServiceId.mariadb, const {'mysql': '/usr/bin/mysql'}),
+      ]) {
+        for (final allow in [true, false]) {
+          final c = cmd(id, binaries: bins, allowSudo: allow);
+          expect(c.contains('sudo'), isFalse, reason: '$id $allow');
+          expect(c.contains('--no-defaults'), isFalse, reason: '$id $allow');
+          expect(c, contains('@leg=plain'));
+          expect(c, contains('*) echo @leg=denied ;;'));
+          expect(c.contains('@leg=sudo'), isFalse);
+          expect(c.contains('mktemp'), isFalse);
+        }
       }
     });
 
@@ -487,8 +489,6 @@ void main() {
 
     test('the exact argv of every call, single-quoted, on both legs', () {
       for (final (id, engine, bins, client, sudoCmd) in [
-        (ServiceId.mariadb, DbEngine.mysqlFamily, _mariadbBins,
-            '/usr/bin/mariadb', 'sudo -n'),
         (ServiceId.postgres, DbEngine.postgres,
             const {'psql': '/usr/bin/psql'}, '/usr/bin/psql',
             'sudo -n -u postgres'),
@@ -513,13 +513,6 @@ void main() {
             reason: '$id call $i',
           );
         }
-        if (engine == DbEngine.mysqlFamily) {
-          expect(
-            args(root.first),
-            startsWith("'--no-defaults' '--local-infile=0' "),
-          );
-          expect(c, isNot(contains('sudo -n "\$C" ${args(plain.first)}')));
-        }
         expect(c, contains("C='$client'"));
       }
     });
@@ -527,7 +520,6 @@ void main() {
     test('the leg is decided once, from call 1; the rest run on that leg',
         () {
       for (final (id, engine, client) in [
-        (ServiceId.mariadb, DbEngine.mysqlFamily, 'mariadb'),
         (ServiceId.postgres, DbEngine.postgres, 'psql'),
       ]) {
         final c = cmd(id);
@@ -761,7 +753,7 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
 
       test('sudo leg: later calls failing are section errors, not empty '
           'results', () async {
-        for (final id in [ServiceId.mariadb, ServiceId.postgres]) {
+        for (final id in [ServiceId.postgres]) {
           final l = await run(id, client: 'rootfirst');
           expect(l.leg, DbAccess.sudo, reason: '$id');
           expect(l.sizes, isEmpty, reason: '$id');
@@ -779,26 +771,6 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
           for (final f in dir.listSync().whereType<File>()) {
             if (f.path.contains('argv')) f.deleteSync();
           }
-        }
-      });
-
-      test('root only: sudo, --no-defaults on the sudo leg only, every call '
-          'under sudo', () async {
-        final l = await run(ServiceId.mariadb, client: 'rootonly');
-        expect(l.leg, DbAccess.sudo);
-        expect(l.version, '10.11.6-MariaDB');
-        expect(l.sizes, [(name: 'appdb', bytes: 12345)]);
-        final plain = calls(DbEngine.mysqlFamily, 'mariadb', sudo: false);
-        final root = calls(DbEngine.mysqlFamily, 'mariadb', sudo: true);
-        // Only call 1 runs plain; the rest run only on the chosen leg.
-        expect(argv(1), plain.first);
-        expect(argv(1), isNot(contains('--no-defaults')));
-        expect(argv(1)!.first, '--local-infile=0');
-        expect(argv(2), isNull);
-        expect(argv(3), isNull);
-        for (var i = 0; i < root.length; i++) {
-          expect(argv(i + 1, root: true), root[i]);
-          expect(root[i].take(2), ['--no-defaults', '--local-infile=0']);
         }
       });
 
@@ -827,7 +799,7 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
       test('sudo refused once: told from that same run, never a second',
           () async {
         final l = await run(
-          ServiceId.mariadb,
+          ServiceId.postgres,
           client: 'rootonly',
           sudo: 'refuseonce',
         );
@@ -837,14 +809,15 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
       });
 
       test('sudo leg: stderr of call 1 never reaches the rows', () async {
-        final l = await run(ServiceId.mariadb, client: 'rootwarn');
+        final l = await run(ServiceId.postgres, client: 'rootwarn');
         expect(l.leg, DbAccess.sudo);
-        expect(l.version, '10.11.6-MariaDB');
+        expect(l.version, '16.4');
         expect(lastOut, isNot(contains('Warning')));
       });
 
       test('sudo refused: denied (nosudo)', () async {
-        final l = await run(ServiceId.mariadb, client: 'rootonly', sudo: 'refuse');
+        final l =
+            await run(ServiceId.postgres, client: 'rootonly', sudo: 'refuse');
         expect(l.leg, DbAccess.denied);
       });
 
@@ -860,8 +833,8 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
           return;
         }
         final bin = Directory('${dir.path}/nosudo')..createSync();
-        File('${dir.path}/mariadb').copySync('${bin.path}/mariadb');
-        Process.runSync('chmod', ['755', '${bin.path}/mariadb']);
+        File('${dir.path}/psql').copySync('${bin.path}/psql');
+        Process.runSync('chmod', ['755', '${bin.path}/psql']);
         // Only the tools the script and the fake client use; no sudo.
         for (final tool in ['sed', 'grep', 'cat']) {
           final r = Process.runSync('sh', ['-c', 'command -v $tool']);
@@ -869,7 +842,7 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
           if (p.isNotEmpty) Link('${bin.path}/$tool').createSync(p);
         }
         final l = await run(
-          ServiceId.mariadb,
+          ServiceId.postgres,
           client: 'rootonly',
           path: bin.path,
         );
@@ -879,7 +852,7 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
       });
 
       test('server says no to both: denied', () async {
-        final l = await run(ServiceId.mariadb, client: 'never');
+        final l = await run(ServiceId.postgres, client: 'never');
         expect(l.leg, DbAccess.denied);
         expect(l.overall.name, 'warning');
         expect(argv(1, root: true), isNotNull);
@@ -887,21 +860,26 @@ echo "ERROR 1045 (28000): Access denied" >&2; exit 1
         expect(argv(2, root: true), isNull);
       });
 
-      test('Oracle MySQL: the plain leg only, even when root would be '
-          'let in', () async {
-        final l = await run(ServiceId.mysql, client: 'rootonly');
-        expect(l.leg, DbAccess.denied);
-        expect(l.sudoRefused, isFalse);
-        expect(l.sudoMissing, isFalse);
-        expect(argv(1), isNotNull);
-        for (final n in [1, 2, 3]) {
-          expect(argv(n, root: true), isNull);
+      test('MariaDB and Oracle MySQL: the plain leg only, even when root '
+          'would be let in', () async {
+        for (final id in [ServiceId.mysql, ServiceId.mariadb]) {
+          final l = await run(id, client: 'rootonly');
+          expect(l.leg, DbAccess.denied, reason: '$id');
+          expect(l.sudoRefused, isFalse, reason: '$id');
+          expect(l.sudoMissing, isFalse, reason: '$id');
+          expect(argv(1), isNotNull, reason: '$id');
+          for (final n in [1, 2, 3]) {
+            expect(argv(n, root: true), isNull, reason: '$id');
+          }
+          for (final f in dir.listSync().whereType<File>()) {
+            if (f.path.contains('argv')) f.deleteSync();
+          }
         }
       });
 
       test('allowSudo false never reaches sudo', () async {
         final l = await run(
-          ServiceId.mariadb,
+          ServiceId.postgres,
           client: 'rootonly',
           allowSudo: false,
         );

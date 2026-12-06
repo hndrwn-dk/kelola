@@ -29,12 +29,16 @@ const dbLongSession = Duration(seconds: 60);
 const dbTryAgainLabel = 'Try again with sudo';
 const dbEnableSudoLabel = 'Enable Kelola sudo';
 
-/// The retry for a service without a sudo leg (Oracle MySQL).
+/// The retry for a service without a sudo leg (MariaDB, Oracle MySQL).
 const dbTryAgainPlainLabel = 'Try again';
 
 /// Oracle MySQL has no sudo leg ([dbHasSudoLeg]).
 const dbMysqlLoginOnlyCopy =
     "Kelola reads MySQL only through your login's own access.";
+
+/// MariaDB has no sudo leg ([dbHasSudoLeg]).
+const dbMariadbLoginOnlyCopy =
+    "Kelola reads MariaDB only through your login's own access.";
 
 /// C4: no database sudo line on sudo-rs or an unknown sudo (Decision 2).
 const dbSudoRsCopy = 'Database rules need classic sudo; use the setup SQL.';
@@ -208,7 +212,7 @@ String dbNeedsAccessBody({
       'Kelola could not sign in to $label as your login (client config, '
       'peer or socket auth).';
   final why = !dbHasSudoLeg(id)
-      ? ' $dbMysqlLoginOnlyCopy'
+      ? ' ${id == ServiceId.mariadb ? dbMariadbLoginOnlyCopy : dbMysqlLoginOnlyCopy}'
       : sudoMissing
       ? ' sudo is not installed on this host.'
       : sudoRefused
@@ -505,7 +509,7 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
     final id = widget.service.id;
     final login = host?.username ?? '';
     final refused = l.sudoRefused;
-    // No sudo leg (Oracle MySQL): no sudo line, no sudo retry.
+    // No sudo leg (MariaDB, Oracle MySQL): no sudo line, no sudo retry.
     final sudoLeg = dbHasSudoLeg(id);
     final mayHelp = sudoLeg && dbSudoLineMayHelp(l, sudoTried: _sudoTried);
     final flavor = _flavor;
@@ -573,9 +577,7 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
         ServiceRow(
           risk: RiskLevel.read,
           name: dbTryAgainLabel,
-          meta: id == ServiceId.postgres
-              ? 'sudo -n -u postgres'
-              : 'sudo -n',
+          meta: 'sudo -n -u postgres',
           detail: 'Reads the database through sudo socket auth.',
           onTap: _busy ? null : _tryAgainWithSudo,
         )
@@ -584,7 +586,9 @@ class _DbLensScreenState extends ConsumerState<DbLensScreen> {
           risk: RiskLevel.read,
           name: dbTryAgainPlainLabel,
           meta: 'login access',
-          detail: "Reads MySQL through your login's own access.",
+          detail:
+              "Reads ${descriptorFor(id).label} through your login's own "
+              'access.',
           onTap: _busy ? null : _tryAgainWithSudo,
         ),
     ];

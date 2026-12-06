@@ -914,7 +914,8 @@ void main() {
     });
 
     test('every generated database sudo command runs the client itself, '
-        'never a program that runs another one; Oracle MySQL gets none', () {
+        'never a program that runs another one; only PostgreSQL has any',
+        () {
       const wrappers = {
         'env', 'sh', 'bash', 'dash', 'nice', 'nohup', 'timeout', 'stdbuf',
         'xargs', 'sudo', 'su', 'runuser', 'setsid', 'chroot', 'ionice',
@@ -936,9 +937,10 @@ void main() {
           binaries: bins,
           flavor: classic,
         );
-        if (id == ServiceId.mysql) {
-          expect(calls, isEmpty);
-          expect(lines, isEmpty);
+        if (id != ServiceId.postgres) {
+          // MariaDB and Oracle MySQL: no sudo leg, no line.
+          expect(calls, isEmpty, reason: '$id $bins');
+          expect(lines, isEmpty, reason: '$id $bins');
           continue;
         }
         expect(lines, hasLength(calls.length), reason: '$id');
@@ -959,7 +961,7 @@ void main() {
           seen++;
         }
       }
-      expect(seen, 2 * mysqlLensCalls.length + postgresLensCalls.length);
+      expect(seen, postgresLensCalls.length);
     });
 
     test('the client calls carry exactly the pinned SQL', () {

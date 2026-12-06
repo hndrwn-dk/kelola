@@ -251,16 +251,18 @@ void main() {
       keyAlias: 'k',
     );
 
-    test('classic sudo: one exact line per client call', () {
-      final lines = dbReadGrantFor(
-        host: host,
-        service: _mariadb,
-        facts: _facts(),
-        flavor: const ClassicSudo(1, 9, 15),
-      );
-      expect(lines, hasLength(mysqlLensCalls.length));
-      for (final l in lines!) {
-        expect(l, startsWith('hendra ALL=(root) NOPASSWD: /usr/bin/mariadb '));
+    test('MariaDB and MySQL: no line, even on classic sudo', () {
+      for (final service in [_mariadb, _mysql]) {
+        expect(
+          dbReadGrantFor(
+            host: host,
+            service: service,
+            facts: _facts(),
+            flavor: const ClassicSudo(1, 9, 15),
+          ),
+          isNull,
+          reason: '${service.id}',
+        );
       }
     });
 
@@ -286,7 +288,7 @@ void main() {
         expect(
           dbReadGrantFor(
             host: host,
-            service: _mariadb,
+            service: _postgres,
             facts: _facts(),
             flavor: flavor,
           ),
@@ -296,7 +298,7 @@ void main() {
       expect(
         dbReadGrantFor(
           host: host,
-          service: _mariadb,
+          service: _postgres,
           facts: null,
           flavor: const ClassicSudo(1, 9, 15),
         ),
@@ -306,10 +308,10 @@ void main() {
         dbReadGrantFor(
           host: host,
           service: const DetectedService(
-            id: ServiceId.mariadb,
+            id: ServiceId.postgres,
             state: ServiceState.running,
             container: 'db',
-            binaries: {'mariadb': '/usr/bin/mariadb'},
+            binaries: {'psql': '/usr/bin/psql'},
           ),
           facts: _facts(),
           flavor: const ClassicSudo(1, 9, 15),
@@ -486,37 +488,52 @@ void main() {
         .widgetList<StatCard>(find.byType(StatCard))
         .firstWhere((s) => s.label == label);
 
-    testWidgets('Oracle MySQL needs access: setup SQL and a plain Try again, '
-        'no sudo, no Enable', (tester) async {
-      final store = ServiceLensStore.memory();
-      pool.lensFor = (_) => _denied(id: ServiceId.mysql, sudoRefused: false);
-      await pumpLens(tester, service: _mysql, store: store);
-      // The probe never runs sudo for MySQL.
-      expect(pool.dbCommands.single, isNot(contains('sudo')));
-      final err = tester.widget<ActionableError>(find.byType(ActionableError));
-      expect(err.snippet, dbSetupSql(ServiceId.mysql, 'hendra'));
-      expect(err.body, contains(dbMysqlLoginOnlyCopy));
-      expect(err.body, isNot(contains('sudo')));
-      expect(
-        dbMysqlLoginOnlyCopy,
-        "Kelola reads MySQL only through your login's own access.",
-      );
-      expect(find.text(dbEnableSudoLabel), findsNothing);
-      expect(find.text(dbTryAgainLabel), findsNothing);
-      final again = tester.widget<ServiceRow>(
-        find.widgetWithText(ServiceRow, dbTryAgainPlainLabel),
-      );
-      expect(again.meta, isNot(contains('sudo')));
-      expect(pool.probes.whereType<SudoFlavorProbe>(), isEmpty);
-      // Try again reads once more, still without sudo.
-      await tester.tap(find.widgetWithText(ServiceRow, dbTryAgainPlainLabel));
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(pool.dbCommands, hasLength(2));
-      expect(pool.dbCommands.last, isNot(contains('sudo')));
-      await dispose(tester);
-    });
+    for (final (service, copy, label) in [
+      (_mysql, dbMysqlLoginOnlyCopy, 'MySQL'),
+      (_mariadb, dbMariadbLoginOnlyCopy, 'MariaDB'),
+    ]) {
+      testWidgets('$label needs access: setup SQL and a plain Try again, '
+          'no sudo, no Enable', (tester) async {
+        final store = ServiceLensStore.memory();
+        pool.lensFor = (_) => _denied(id: service.id, sudoRefused: false);
+        await pumpLens(tester, service: service, store: store);
+        // The probe never runs sudo for this service.
+        expect(pool.dbCommands.single, isNot(contains('sudo')));
+        final err = tester.widget<ActionableError>(find.byType(ActionableError));
+        expect(
+          err.snippet,
+          dbSetupSql(service.id, 'hendra', versionHint: service.version),
+        );
+        if (service.id == ServiceId.mariadb) {
+          expect(
+            err.snippet,
+            contains("GRANT SLAVE MONITOR ON *.* TO 'hendra'@'localhost';"),
+          );
+        }
+        expect(err.body, contains(copy));
+        expect(err.body, isNot(contains('sudo')));
+        expect(
+          copy,
+          "Kelola reads $label only through your login's own access.",
+        );
+        expect(find.text(dbEnableSudoLabel), findsNothing);
+        expect(find.text(dbTryAgainLabel), findsNothing);
+        final again = tester.widget<ServiceRow>(
+          find.widgetWithText(ServiceRow, dbTryAgainPlainLabel),
+        );
+        expect(again.meta, isNot(contains('sudo')));
+        expect(again.detail, contains(label));
+        expect(pool.probes.whereType<SudoFlavorProbe>(), isEmpty);
+        // Try again reads once more, still without sudo.
+        await tester.tap(find.widgetWithText(ServiceRow, dbTryAgainPlainLabel));
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(pool.dbCommands, hasLength(2));
+        expect(pool.dbCommands.last, isNot(contains('sudo')));
+        await dispose(tester);
+      });
+    }
 
     testWidgets('a read without a temporary file shows its own error and '
         'remembers no leg', (tester) async {
@@ -540,19 +557,19 @@ void main() {
     testWidgets('RF2: first open tries sudo; denied is remembered; the next '
         'open does not try sudo; pull-to-refresh does', (tester) async {
       final store = ServiceLensStore.memory();
-      pool.lensFor = (p) => _denied(sudoRefused: p.allowSudo);
+      pool.lensFor = (p) => _denied(id: ServiceId.postgres, sudoRefused: p.allowSudo);
 
-      await pumpLens(tester, store: store);
+      await pumpLens(tester, service: _postgres, store: store);
       expect(pool.dbCommands, hasLength(1));
       expect(pool.dbCommands.single, contains('sudo -n'));
       expect(
-        (await store.readMemo(host.id))?.dbAccess[ServiceId.mariadb],
+        (await store.readMemo(host.id))?.dbAccess[ServiceId.postgres],
         DbAccess.denied,
       );
       await dispose(tester);
 
       pool.dbCommands.clear();
-      await pumpLens(tester, store: store);
+      await pumpLens(tester, service: _postgres, store: store);
       expect(pool.dbCommands, hasLength(1));
       expect(pool.dbCommands.single, isNot(contains('sudo')));
 
@@ -566,10 +583,10 @@ void main() {
       final store = ServiceLensStore.memory();
       await store.updateMemo(
         host.id,
-        (m) => m.copyWith(dbAccess: {ServiceId.mariadb: DbAccess.denied}),
+        (m) => m.copyWith(dbAccess: {ServiceId.postgres: DbAccess.denied}),
       );
-      pool.lensFor = (p) => _denied(sudoRefused: false);
-      await pumpLens(tester, store: store);
+      pool.lensFor = (p) => _denied(id: ServiceId.postgres, sudoRefused: false);
+      await pumpLens(tester, service: _postgres, store: store);
       expect(pool.dbCommands.single, isNot(contains('sudo')));
       expect(find.text(dbTryAgainLabel), findsOneWidget);
       await tester.tap(find.text(dbTryAgainLabel));
@@ -595,30 +612,30 @@ void main() {
     testWidgets('needs access (sudo refused, classic sudo): setup SQL with '
         'the login, Enable and Try again rows', (tester) async {
       final store = ServiceLensStore.memory();
-      pool.lensFor = (_) => _denied();
-      await pumpLens(tester, store: store);
+      pool.lensFor = (_) => _denied(id: ServiceId.postgres);
+      await pumpLens(tester, service: _postgres, store: store);
       expect(find.text(dbNeedsAccess), findsWidgets);
       final err = tester.widget<ActionableError>(find.byType(ActionableError));
       expect(err.title, dbNeedsAccess);
-      expect(err.snippet, dbSetupSql(ServiceId.mariadb, 'hendra'));
-      expect(err.snippet, contains("'hendra'@'localhost'"));
+      expect(err.snippet, dbSetupSql(ServiceId.postgres, 'hendra'));
+      expect(err.snippet, contains('CREATE ROLE "hendra" LOGIN;'));
       final sql = tester
           .widgetList<SelectableText>(find.byType(SelectableText))
           .firstWhere((t) => t.data == err.snippet);
       expect(sql.style?.fontFamily, KelolaType.mono(color: Colors.white).fontFamily);
       expect(find.byTooltip('Copy'), findsWidgets);
-      expect(find.text(dbSetupNotes(ServiceId.mariadb)), findsOneWidget);
+      expect(find.text(dbSetupNotes(ServiceId.postgres)), findsOneWidget);
       expect(find.widgetWithText(ServiceRow, dbEnableSudoLabel), findsOneWidget);
       // The count is the lines the grant builds (one per client call),
       // all in kelola-web. The flow also writes kelola, so that file is the
       // meta.
       final built = webGrantLines(
         user: 'hendra',
-        id: ServiceId.mariadb,
-        binaries: _mariadb.binaries,
+        id: ServiceId.postgres,
+        binaries: _postgres.binaries,
         flavor: const ClassicSudo(1, 9, 15),
       );
-      expect(built, hasLength(mysqlLensCalls.length));
+      expect(built, hasLength(postgresLensCalls.length));
       final enable = tester.widget<ServiceRow>(
         find.widgetWithText(ServiceRow, dbEnableSudoLabel),
       );
@@ -639,15 +656,15 @@ void main() {
     testWidgets('C3: the database refused root: says so, no Enable',
         (tester) async {
       final store = ServiceLensStore.memory();
-      pool.lensFor = (_) => _denied(sudoRefused: false);
-      await pumpLens(tester, store: store);
+      pool.lensFor = (_) => _denied(id: ServiceId.postgres, sudoRefused: false);
+      await pumpLens(tester, service: _postgres, store: store);
       final err = tester.widget<ActionableError>(find.byType(ActionableError));
       expect(err.body, contains('refused the root socket login'));
-      expect(err.snippet, contains("'hendra'@'localhost'"));
+      expect(err.snippet, contains('CREATE ROLE "hendra" LOGIN;'));
       expect(find.text(dbEnableSudoLabel), findsNothing);
       expect(find.widgetWithText(ServiceRow, dbTryAgainLabel), findsOneWidget);
       expect(
-        (await store.readMemo(host.id))?.dbAccess[ServiceId.mariadb],
+        (await store.readMemo(host.id))?.dbAccess[ServiceId.postgres],
         DbAccess.denied,
       );
       await dispose(tester);
@@ -657,8 +674,8 @@ void main() {
         (tester) async {
       final store = ServiceLensStore.memory();
       pool.flavor = const SudoRs('0.2.13');
-      pool.lensFor = (_) => _denied();
-      await pumpLens(tester, store: store);
+      pool.lensFor = (_) => _denied(id: ServiceId.postgres);
+      await pumpLens(tester, service: _postgres, store: store);
       expect(find.text(dbSudoRsCopy), findsOneWidget);
       expect(find.text(dbEnableSudoLabel), findsNothing);
       await dispose(tester);
@@ -669,7 +686,7 @@ void main() {
         final store = ServiceLensStore.memory();
         await store.updateMemo(
           host.id,
-          (m) => m.copyWith(dbAccess: {ServiceId.mariadb: DbAccess.denied}),
+          (m) => m.copyWith(dbAccess: {ServiceId.postgres: DbAccess.denied}),
         );
         return store;
       }
@@ -677,8 +694,8 @@ void main() {
       testWidgets('sudo not tried: reads the flavor, offers Enable and Try '
           'again', (tester) async {
         final store = await deniedStore();
-        pool.lensFor = (p) => _denied(sudoRefused: false);
-        await pumpLens(tester, store: store);
+        pool.lensFor = (p) => _denied(id: ServiceId.postgres, sudoRefused: false);
+        await pumpLens(tester, service: _postgres, store: store);
         expect(pool.dbCommands.single, isNot(contains('sudo')));
         expect(pool.probes.whereType<SudoFlavorProbe>(), hasLength(1));
         final err = tester.widget<ActionableError>(find.byType(ActionableError));
@@ -693,8 +710,8 @@ void main() {
           'Enable', (tester) async {
         final store = await deniedStore();
         pool.flavor = const SudoRs('0.2.13');
-        pool.lensFor = (p) => _denied(sudoRefused: false);
-        await pumpLens(tester, store: store);
+        pool.lensFor = (p) => _denied(id: ServiceId.postgres, sudoRefused: false);
+        await pumpLens(tester, service: _postgres, store: store);
         expect(find.text(dbSudoRsCopy), findsOneWidget);
         expect(find.text(dbEnableSudoLabel), findsNothing);
         expect(find.widgetWithText(ServiceRow, dbTryAgainLabel), findsOneWidget);
@@ -703,8 +720,8 @@ void main() {
 
       testWidgets('no sudo binary: its own copy, no Enable', (tester) async {
         final store = ServiceLensStore.memory();
-        pool.lensFor = (p) => _denied(sudoRefused: false, sudoMissing: true);
-        await pumpLens(tester, store: store);
+        pool.lensFor = (p) => _denied(id: ServiceId.postgres, sudoRefused: false, sudoMissing: true);
+        await pumpLens(tester, service: _postgres, store: store);
         final err = tester.widget<ActionableError>(find.byType(ActionableError));
         expect(err.body, contains('sudo is not installed on this host.'));
         expect(err.body, isNot(contains('refused the root socket login')));
@@ -717,16 +734,16 @@ void main() {
           'again with sudo', (tester) async {
         final store = await deniedStore();
         pool.lensFor = (p) => p.allowSudo
-            ? _okLens(leg: DbAccess.sudo)
-            : _denied(sudoRefused: false);
-        await pumpLens(tester, store: store);
+            ? _okLens(id: ServiceId.postgres, leg: DbAccess.sudo)
+            : _denied(id: ServiceId.postgres, sudoRefused: false);
+        await pumpLens(tester, service: _postgres, store: store);
         await tester.tap(find.widgetWithText(ServiceRow, dbEnableSudoLabel));
         await frames(tester, 12);
         await tester.tap(find.widgetWithText(FilledButton, 'Review and apply'));
         await frames(tester, 8);
         expect(
           find.textContaining(
-            'Also adds exact read-only lines for the MariaDB lens',
+            'Also adds exact read-only lines for the PostgreSQL lens',
           ),
           findsOneWidget,
         );
@@ -736,14 +753,14 @@ void main() {
         await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
         await frames(tester, 40);
         final grant = pool.probes.whereType<WebSudoersGrantProbe>().single;
-        expect(grant.grant.id, ServiceId.mariadb);
+        expect(grant.grant.id, ServiceId.postgres);
         expect(grant.grant.lines, [
           for (final a in dbClientCalls(
-            DbEngine.mysqlFamily,
-            '/usr/bin/mariadb',
+            DbEngine.postgres,
+            '/usr/bin/psql',
             sudo: true,
           ))
-            'hendra ALL=(root) NOPASSWD: ${sudoersEscapeArgs(a)}',
+            'hendra ALL=(postgres) NOPASSWD: ${sudoersEscapeArgs(a)}',
         ]);
         expect(grant.grant.lines, hasLength(3));
         // Read again with sudo once the line is in.
@@ -755,8 +772,8 @@ void main() {
     testWidgets('a read-only host gets no Enable', (tester) async {
       await repo.setReadOnly(host.id, true);
       final store = ServiceLensStore.memory();
-      pool.lensFor = (_) => _denied();
-      await pumpLens(tester, store: store);
+      pool.lensFor = (_) => _denied(id: ServiceId.postgres);
+      await pumpLens(tester, service: _postgres, store: store);
       expect(find.text(dbEnableSudoLabel), findsNothing);
       expect(find.widgetWithText(ServiceRow, dbTryAgainLabel), findsOneWidget);
       await dispose(tester);

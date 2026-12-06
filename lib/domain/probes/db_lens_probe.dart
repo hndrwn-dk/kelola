@@ -30,6 +30,10 @@ String dbLensClient(ServiceId id, Map<String, String> binaries) {
 /// it must stay byte-identical. Without [sudo] it is the plain leg's argv.
 /// The first call reads `version` and alone decides the leg.
 ///
+/// Only PostgreSQL has a sudo leg ([dbHasSudoLeg]). The MySQL-family
+/// [sudo] form is no longer run or granted; it stays so that lines written
+/// by earlier builds are still recognised and can be removed.
+///
 /// MySQL's sudo leg starts with `--no-defaults` (it must be the first
 /// option), so the client run as root skips the option files (`my.cnf`,
 /// `~/.my.cnf` and the like). Oracle MySQL's client still reads its login
@@ -121,10 +125,10 @@ String _mysqlScript(List<String> sections) => [
   ],
 ].join('; ');
 
-/// Whether [id]'s lens has a `sudo -n` leg. Oracle MySQL ([ServiceId.mysql])
-/// has none: it is read only through the login's own client config or
-/// socket auth. MariaDB and PostgreSQL have one.
-bool dbHasSudoLeg(ServiceId id) => id != ServiceId.mysql;
+/// Whether [id]'s lens has a `sudo -n` leg. Only PostgreSQL has one (as
+/// `postgres`); MariaDB and Oracle MySQL are read only through the login's
+/// own client config or socket auth.
+bool dbHasSudoLeg(ServiceId id) => id == ServiceId.postgres;
 
 /// The exact argv of each sudo-leg call for [id] with [client]
 /// ([dbLensClient]): [dbClientCalls] with `sudo: true`, or none when [id]
@@ -141,8 +145,8 @@ const dbSudoMissingCondition = '! command -v sudo >/dev/null 2>&1';
 /// M53 §8: one read-only exec behind the MariaDB / MySQL / PostgreSQL lens.
 /// No stored password, ever: the plain client first (`~/.my.cnf`,
 /// `~/.pgpass`, peer / unix_socket auth), then, only when [allowSudo] and
-/// the service has a sudo leg ([dbHasSudoLeg]; not Oracle MySQL), the same
-/// argv under `sudo -n` (`sudo -n -u postgres` for PostgreSQL). The
+/// the service has a sudo leg ([dbHasSudoLeg]; PostgreSQL only), the same
+/// argv under `sudo -n -u postgres`. The
 /// first of [dbClientCalls] picks the leg; the other calls run on that leg
 /// only, and their output is read as one.
 ///

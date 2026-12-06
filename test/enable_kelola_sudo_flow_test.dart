@@ -92,8 +92,8 @@ HostFacts _facts() => const HostFacts(
   arch: 'x86_64',
 );
 
-/// The MariaDB lens lines, one per call, exactly as the DB lens runs them
-/// (Decision 2).
+/// Root lines of the shape earlier builds wrote for MariaDB (the lens has no
+/// sudo leg now); the sheet footer only reads their run-as.
 final _mariadbLines = [
   for (final a in dbClientCalls(DbEngine.mysqlFamily, '/usr/bin/mariadb', sudo: true))
     '$_p${sudoersEscapeArgs(a)}',
@@ -256,8 +256,8 @@ void main() {
     }
 
     testWidgets(
-      'the preview lists the nginx, MariaDB and PHP-FPM lens lines, and '
-      'one password writes each',
+      'the preview lists the nginx and PHP-FPM lens lines, none for '
+      'MariaDB, and one password writes each',
       (tester) async {
         pool.flavor = const ClassicSudo(1, 9, 15);
         await pumpLauncher(tester);
@@ -266,12 +266,12 @@ void main() {
             '# path: $kelolaWebSudoersPath  mode: 0440\n'
             '$_p/usr/sbin/nginx -t\n'
             '$_p/usr/sbin/nginx -T\n'
-            '${_mariadbLines.join('\n')}\n'
             '$_p/usr/sbin/php-fpm8.3 -t',
           ),
           findsOneWidget,
         );
-        // The container's PostgreSQL gets nothing.
+        // MariaDB has no sudo leg; the container's PostgreSQL gets nothing.
+        expect(find.textContaining('/usr/bin/mariadb'), findsNothing);
         expect(find.textContaining('/usr/bin/psql'), findsNothing);
         expect(find.text(enableDbClassicOnlyCopy), findsNothing);
 
@@ -279,8 +279,8 @@ void main() {
         await frames(tester, 8);
         expect(
           find.textContaining(
-            'Also adds exact read-only lines for the nginx, MariaDB and '
-            'PHP-FPM lenses to $kelolaWebSudoersPath.',
+            'Also adds exact read-only lines for the nginx and PHP-FPM '
+            'lenses to $kelolaWebSudoersPath.',
           ),
           findsOneWidget,
         );
@@ -317,8 +317,7 @@ void main() {
           '$_p/usr/sbin/nginx -t',
           '$_p/usr/sbin/nginx -T',
         ]);
-        expect(byId[ServiceId.mariadb], _mariadbLines);
-        expect(_mariadbLines, hasLength(3));
+        expect(byId.containsKey(ServiceId.mariadb), isFalse);
         // PHP-FPM is read again for its log, which the user then added.
         expect(byId[ServiceId.phpFpm], [
           '$_p/usr/sbin/php-fpm8.3 -t',
@@ -367,9 +366,19 @@ void main() {
     testWidgets(
       'sudo-rs: no database line, and the preview says to use the setup SQL',
       (tester) async {
+        await tester.runAsync(
+          () => store.write(
+            host.id,
+            ServiceDetection(
+              services: const [_nginx, _fpm, _postgres],
+              listeningPorts: const [],
+              readAt: DateTime.now().toUtc(),
+            ),
+          ),
+        );
         pool.flavor = const SudoRs('0.2.13');
-        await pumpLauncher(tester, current: _mariadb);
-        expect(find.textContaining('/usr/bin/mariadb'), findsNothing);
+        await pumpLauncher(tester, current: _postgres);
+        expect(find.textContaining('/usr/bin/psql'), findsNothing);
         expect(find.text(enableDbClassicOnlyCopy), findsOneWidget);
         expect(
           enableDbClassicOnlyCopy,
@@ -379,45 +388,60 @@ void main() {
         final ids = pool.probes
             .whereType<WebSudoersGrantProbe>()
             .map((g) => g.grant.id);
-        expect(ids, isNot(contains(ServiceId.mariadb)));
+        expect(ids, isNot(contains(ServiceId.postgres)));
         expect(ids, containsAll([ServiceId.nginx, ServiceId.phpFpm]));
         await dispose(tester);
       },
     );
 
-    for (final flavor in <SudoFlavor>[
-      const ClassicSudo(1, 9, 15),
-      const SudoRs('0.2.13'),
+    for (final (db, client) in [
+      (_mysql, '/usr/bin/mysql'),
+      (_mariadb, '/usr/bin/mariadb'),
     ]) {
-      testWidgets('Oracle MySQL: no database line and no classic-sudo note '
-          '(${flavor.runtimeType})', (tester) async {
-        await tester.runAsync(
-          () => store.write(
-            host.id,
-            ServiceDetection(
-              services: const [_nginx, _mysql],
-              listeningPorts: const [],
-              readAt: DateTime.now().toUtc(),
+      for (final flavor in <SudoFlavor>[
+        const ClassicSudo(1, 9, 15),
+        const SudoRs('0.2.13'),
+      ]) {
+        testWidgets('${descriptorFor(db.id).label}: no database line and no '
+            'classic-sudo note (${flavor.runtimeType})', (tester) async {
+          await tester.runAsync(
+            () => store.write(
+              host.id,
+              ServiceDetection(
+                services: [_nginx, db],
+                listeningPorts: const [],
+                readAt: DateTime.now().toUtc(),
+              ),
             ),
-          ),
-        );
-        pool.flavor = flavor;
-        await pumpLauncher(tester, current: _mysql);
-        expect(find.textContaining('/usr/bin/mysql'), findsNothing);
-        expect(find.text(enableDbClassicOnlyCopy), findsNothing);
-        await applyAll(tester);
-        final ids = pool.probes
-            .whereType<WebSudoersGrantProbe>()
-            .map((g) => g.grant.id);
-        expect(ids, isNot(contains(ServiceId.mysql)));
-        await dispose(tester);
-      });
+          );
+          pool.flavor = flavor;
+          await pumpLauncher(tester, current: db);
+          expect(find.textContaining(client), findsNothing);
+          expect(find.text(enableDbClassicOnlyCopy), findsNothing);
+          await applyAll(tester);
+          final ids = pool.probes
+              .whereType<WebSudoersGrantProbe>()
+              .map((g) => g.grant.id);
+          expect(ids, isNot(contains(db.id)));
+          await dispose(tester);
+        });
+      }
     }
 
     testWidgets('an unknown sudo gets no database line either', (tester) async {
+      await tester.runAsync(
+        () => store.write(
+          host.id,
+          ServiceDetection(
+            services: const [_nginx, _postgres],
+            listeningPorts: const [],
+            readAt: DateTime.now().toUtc(),
+          ),
+        ),
+      );
       pool.flavor = const UnknownSudo();
       await pumpLauncher(tester);
-      expect(find.textContaining('/usr/bin/mariadb'), findsNothing);
+      expect(find.textContaining('/usr/bin/psql'), findsNothing);
       expect(find.text(enableDbClassicOnlyCopy), findsOneWidget);
       await dispose(tester);
     });
@@ -464,15 +488,29 @@ void main() {
         await dispose(tester);
       });
 
-      testWidgets('MariaDB only: as root, no config-test sentence', (
+      testWidgets('MariaDB only: no lens rules, so no footer', (
         tester,
       ) async {
-        final f = await footer(tester, const [_mariadb]);
-        expect(
-          f,
-          'These rules let this login run the listed commands as root.',
+        await tester.runAsync(
+          () => store.write(
+            host.id,
+            ServiceDetection(
+              services: const [_mariadb],
+              listeningPorts: const [],
+              readAt: DateTime.now().toUtc(),
+            ),
+          ),
         );
-        expect(f, isNot(contains(configSentence)));
+        pool.flavor = const ClassicSudo(1, 9, 15);
+        await pumpLauncher(tester);
+        expect(find.textContaining('/usr/bin/mariadb'), findsNothing);
+        await tester.tap(find.widgetWithText(FilledButton, 'Review and apply'));
+        await frames(tester, 8);
+        expect(
+          find.textContaining('These rules let this login'),
+          findsNothing,
+        );
+        expect(find.textContaining('MariaDB lens'), findsNothing);
         await dispose(tester);
       });
 

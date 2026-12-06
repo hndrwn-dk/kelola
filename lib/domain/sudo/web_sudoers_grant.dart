@@ -173,10 +173,9 @@ enum WebGrantLineKind {
 /// - PHP-FPM ([unit] picks the binary, as `PhpFpmLensProbe` does):
 ///   `<php-fpm> -t` and `<tail> -n 200 <error log>`; the tail line only
 ///   with the `-t` line, since both wait for the PHP-FPM config check.
-/// - MariaDB / MySQL: `<client> <args>` as root for each of
-///   `dbSudoCalls` (none for Oracle MySQL, which has no sudo leg);
-///   PostgreSQL:
-///   `ALL=(postgres) NOPASSWD: <psql> <args>` for each. One line per call
+/// - MariaDB / MySQL: none (no sudo leg, see `dbHasSudoLeg`);
+///   PostgreSQL: `ALL=(postgres) NOPASSWD: <psql> <args>` for each of
+///   `dbSudoCalls`. One line per call
 ///   ([webDbGrantCommands]: none if any call is over [sudoersArgsMax]). The
 ///   client is the one `DbLensProbe` runs ([dbLensClient]); the argv is
 ///   escaped with [sudoersEscapeArgs]. Only when [flavor] is [ClassicSudo]
@@ -313,7 +312,7 @@ List<_Entry> _webGrantEntries({
       if (client == null || !names.any((n) => isGrantableWebBinary(client, n))) {
         return const [];
       }
-      // No line for a service without a sudo leg (Oracle MySQL).
+      // No line for a service without a sudo leg (MariaDB, MySQL).
       final cmds = webDbGrantCommands(dbSudoCalls(id, client));
       if (cmds.isEmpty) return const [];
       if (id == ServiceId.postgres) runAs = 'postgres';

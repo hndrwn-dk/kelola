@@ -13,7 +13,6 @@ import 'package:kelola/domain/services/db_lens.dart';
 import 'package:kelola/domain/services/db_lens_sql.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
-import 'package:kelola/domain/sudo/kelola_sudo_files.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
 import 'package:kelola/domain/sudo/sudo_flavor.dart';
 import 'package:kelola/domain/sudo/sudoers_escape.dart';
@@ -4235,10 +4234,6 @@ cp "\$src" "\$dst"''');
   group('M53 lens lines: PHP-FPM, databases, Apache modules', () {
     const classic = ClassicSudo(1, 9, 15);
     const fpmBins = {'php-fpm8.3': '/usr/sbin/php-fpm8.3'};
-    List<String> mysqlCmd(String client) => [
-      for (final a in dbClientCalls(DbEngine.mysqlFamily, client, sudo: true))
-        sudoersEscapeArgs(a),
-    ];
     final psqlCmd = [
       for (final a in dbClientCalls(DbEngine.postgres, '/usr/bin/psql', sudo: true))
         sudoersEscapeArgs(a),
@@ -4335,89 +4330,40 @@ cp "\$src" "\$dst"''');
       expect(script, contains('kelola_strict=1'));
     });
 
-    test('MariaDB / MySQL: one exact line per call for the probe\'s client', () {
-      // RF1: a MariaDB host that ships only `mysql`.
-      expect(
-        webGrantLines(
-          user: 'hendr',
-          id: ServiceId.mariadb,
-          binaries: const {'mysql': '/usr/bin/mysql'},
-          flavor: classic,
+    test('MariaDB / MySQL: no line and no grant, whatever the client', () {
+      for (final (id, bins) in [
+        (ServiceId.mariadb, const {'mariadb': '/usr/bin/mariadb'}),
+        // RF1: a MariaDB host that ships only `mysql`.
+        (ServiceId.mariadb, const {'mysql': '/usr/bin/mysql'}),
+        (
+          ServiceId.mariadb,
+          const {'mariadb': '/usr/bin/mariadb', 'mysql': '/usr/bin/mysql'},
         ),
-        [for (final c in mysqlCmd('/usr/bin/mysql')) '$_prefix$c'],
-      );
-      // The probe prefers `mariadb`.
-      expect(
-        webGrantLines(
-          user: 'hendr',
-          id: ServiceId.mariadb,
-          binaries: const {
-            'mariadb': '/usr/bin/mariadb',
-            'mysql': '/usr/bin/mysql',
-          },
-          flavor: classic,
-        ),
-        [for (final c in mysqlCmd('/usr/bin/mariadb')) '$_prefix$c'],
-      );
+        (ServiceId.mysql, const {'mysql': '/usr/bin/mysql'}),
+      ]) {
+        expect(
+          webGrantLines(user: 'hendr', id: id, binaries: bins, flavor: classic),
+          isEmpty,
+          reason: '$id $bins',
+        );
+        expect(
+          WebSudoersGrant.tryCreate(
+            user: 'hendr',
+            id: id,
+            binaries: bins,
+            flavor: classic,
+          ),
+          isNull,
+          reason: '$id $bins',
+        );
+      }
+      // The probe still prefers `mariadb` for its plain leg.
       expect(
         dbLensClient(ServiceId.mariadb, const {
           'mariadb': '/usr/bin/mariadb',
           'mysql': '/usr/bin/mysql',
         }),
         '/usr/bin/mariadb',
-      );
-      // Oracle MySQL has no sudo leg: no line, no grant.
-      expect(
-        webGrantLines(
-          user: 'hendr',
-          id: ServiceId.mysql,
-          binaries: const {'mysql': '/usr/bin/mysql'},
-          flavor: classic,
-        ),
-        isEmpty,
-      );
-      expect(
-        WebSudoersGrant.tryCreate(
-          user: 'hendr',
-          id: ServiceId.mysql,
-          binaries: const {'mysql': '/usr/bin/mysql'},
-          flavor: classic,
-        ),
-        isNull,
-      );
-      // A MariaDB host that ships only `mysql` keeps its lines.
-      final g = WebSudoersGrant.tryCreate(
-        user: 'hendr',
-        id: ServiceId.mariadb,
-        binaries: const {'mysql': '/usr/bin/mysql'},
-        flavor: classic,
-      )!;
-      expect(g.lines, hasLength(mysqlLensCalls.length));
-      // Root reads no option files and loads no local files.
-      for (final l in g.lines) {
-        expect(
-          l,
-          startsWith(
-            '$_prefix/usr/bin/mysql --no-defaults '
-            r'--local-infile\=0 -B ',
-          ),
-        );
-      }
-      expect(g.lineKinds, everyElement(WebGrantLineKind.db));
-      expect(g.linePaths, everyElement(isNull));
-      expect(g.configTestBinary, isNull);
-      expect(g.binaries, ['/usr/bin/mysql']);
-      // The exact argv of each call the lens runs under sudo -n.
-      expect(
-        [for (final l in g.lines) sudoersUnescapeArgs(kelolaSudoRuleCommand(l))],
-        [
-          for (final a in dbClientCalls(
-            DbEngine.mysqlFamily,
-            '/usr/bin/mysql',
-            sudo: true,
-          ))
-            a.join(' '),
-        ],
       );
     });
 
@@ -4430,7 +4376,6 @@ cp "\$src" "\$dst"''');
           const {'php-fpm8.3': '/usr/sbin/php-fpm8.3'},
           'PHP-FPM',
         ),
-        (ServiceId.mariadb, const {'mariadb': '/usr/bin/mariadb'}, 'MariaDB'),
         (ServiceId.postgres, const {'psql': '/usr/bin/psql'}, 'PostgreSQL'),
       ];
       for (final (id, bins, label) in cases) {
@@ -4682,8 +4627,7 @@ cp "\$src" "\$dst"''');
         contains('hendr ALL=(root) NOPASSWD: <tail> -n 200 <error log>'),
       );
       for (final (service, label, runas) in [
-        // Oracle MySQL has no line (see sudo_hint_test).
-        ('mariadb', 'MariaDB', 'root'),
+        // MariaDB and Oracle MySQL have no line (see sudo_hint_test).
         ('postgres', 'PostgreSQL', 'postgres'),
       ]) {
         final h = kelolaSudoHint(
@@ -4739,8 +4683,8 @@ cp "\$src" "\$dst"''');
       ];
       expect(
         lines,
-        // Oracle MySQL adds no line.
-        hasLength(5 + 3 + 2 + mysqlLensCalls.length + postgresLensCalls.length),
+        // MariaDB and Oracle MySQL add no line.
+        hasLength(5 + 3 + 2 + postgresLensCalls.length),
       );
       final dir = await Directory.systemTemp.createTemp('kelola_visudo');
       addTearDown(() => dir.delete(recursive: true));
