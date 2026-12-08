@@ -20,6 +20,8 @@ import 'package:kelola/data/app_lock/app_lock_port.dart';
 import 'package:kelola/data/app_lock/method_channel_app_lock.dart';
 import 'package:kelola/data/keep_awake/wakelock_plus_port.dart';
 import 'package:kelola/data/keystore/hardware_signer.dart';
+import 'package:kelola/data/keystore/key_presence.dart';
+import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/data/keystore/method_channel_hardware_signer.dart';
 import 'package:kelola/data/ssh/host_key_policy.dart';
 import 'package:kelola/data/ssh/openssh_ecdsa.dart';
@@ -66,6 +68,26 @@ final hostRepositoryProvider = Provider<HostRepository>((ref) {
 
 final hardwareSignerProvider = Provider<HardwareSigner>((ref) {
   return MethodChannelHardwareSigner();
+});
+
+final keyPresenceCheckProvider = Provider<KeyPresenceCheck>((ref) {
+  return KeyPresenceCheck(
+    signer: ref.watch(hardwareSignerProvider),
+    repository: ref.watch(hostRepositoryProvider),
+  );
+});
+
+/// M60.1: key alias → why it cannot sign on this phone. Runs at app start
+/// (the host list watches it) and again whenever hosts change. Runtime only:
+/// never stored. Also tells the pool, so those hosts get no SSH attempt.
+final orphanedKeysProvider =
+    FutureProvider<Map<String, KeyMissingReason>>((ref) async {
+  final hosts = await ref.watch(hostsProvider.future);
+  final orphaned =
+      await ref.watch(keyPresenceCheckProvider).orphanedAliases(hosts);
+  final pool = ref.read(sessionPoolProvider);
+  orphaned.forEach(pool.noteKeyFailure);
+  return orphaned;
 });
 
 final appLockPortProvider = Provider<AppLockPort>((ref) {
@@ -157,6 +179,17 @@ class EnrollmentController extends Notifier<EnrollmentState> {
       );
       return;
     }
+    if (!exists) {
+      // M60.1: hosts already trust the lost key. A new key under the same
+      // alias would hide that and spend auth attempts on every host, so only
+      // Enroll a new key (regenerateKey) may replace it.
+      final orphan = await ref.read(keyPresenceCheckProvider).missingOrphan(
+            alias,
+          );
+      if (orphan != null) {
+        throw orphan;
+      }
+    }
     await _generateAndStore();
     if (stored == null) {
       // First-run setup finished: this install starts on the current
@@ -183,6 +216,8 @@ class EnrollmentController extends Notifier<EnrollmentState> {
     await ref.read(hostRepositoryProvider).clearDeviceKey();
     state = const EnrollmentState();
     await _generateAndStore();
+    ref.read(sessionPoolProvider).clearKeyFailures();
+    ref.invalidate(orphanedKeysProvider);
   }
 
   Future<void> _generateAndStore() async {
