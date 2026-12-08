@@ -255,7 +255,8 @@ class _BoomSigner implements HardwareSigner {
   }
 
   @override
-  Future<bool> keyExists(String alias) async => false;
+  // Key-only opens need the key present (M60.1 checks before dialing).
+  Future<bool> keyExists(String alias) async => true;
 
   @override
   Future<void> deleteKey(String alias) async {}

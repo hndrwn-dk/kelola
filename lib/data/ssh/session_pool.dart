@@ -115,6 +115,30 @@ class SshSessionPool {
   final Map<String, JournalFollowHandle> _follows = {};
   final ProbeAuditPolicy _auditPolicy = ProbeAuditPolicy();
 
+  /// Key aliases known not to sign on this phone (M60.1), from the start-up
+  /// presence check or a failed sign. In memory only; a new key clears it.
+  final Map<String, KeyMissingFailure> _keyFailures = {};
+
+  /// Blocks [alias] until [clearKeyFailures]: no socket opens for it.
+  void noteKeyFailure(String alias, KeyMissingReason reason) {
+    _keyFailures[alias] = KeyMissingFailure(alias, reason);
+  }
+
+  void clearKeyFailures() => _keyFailures.clear();
+
+  /// Throws [KeyMissingFailure] before any socket opens when [alias] cannot
+  /// sign, so a host never sees an auth attempt from a key that is not here
+  /// (no wasted tries, no fail2ban hits).
+  Future<void> _requireKey(String alias) async {
+    final known = _keyFailures[alias];
+    if (known != null) {
+      throw known;
+    }
+    if (!await _signer.keyExists(alias)) {
+      throw KeyMissingFailure(alias, KeyMissingReason.missing);
+    }
+  }
+
   /// Optional seam: tear down active tunnels before SSH clients disconnect.
   ///
   /// Wired by providers so [closeAll] also runs [TunnelManager.closeAll].
@@ -353,12 +377,21 @@ class SshSessionPool {
       if (e is HostKeyMismatchException) {
         rethrow;
       }
+      if (e is KeyMissingFailure) {
+        _keyFailures[e.alias] = e;
+        rethrow;
+      }
       if (e is SSHAuthAbortError || e is SSHHostkeyError) {
         final mismatch = _hostKeys.takeMismatch();
         if (mismatch != null) {
           throw mismatch;
         }
         throw SshUnavailableException(describeSshError(e));
+      }
+      // dartssh2 may wrap an error from the signer; the identity recorded it.
+      final keyFailure = _keyFailures[host.keyAlias];
+      if (keyFailure != null && e is SSHAuthFailError) {
+        throw keyFailure;
       }
       rethrow;
     }
@@ -739,6 +772,12 @@ class SshSessionPool {
     // completing a real handshake.
     noteClientOpen(usedPassword: usePassword);
 
+    // Key-only opens: refuse before dialing (and before any jump host).
+    // Password bootstrap installs the key and does not sign.
+    if (!usePassword) {
+      await _requireKey(host.keyAlias);
+    }
+
     final socket = await connectSocket(
       host,
       visiting,
@@ -947,6 +986,7 @@ class SshSessionPool {
         signer: _signer,
         alias: host.keyAlias,
         publicBlob: publicBlob,
+        onKeyMissing: _recordKeyFailure,
       );
     }
     final cert = parseOpenSshUserCert(raw);
@@ -961,7 +1001,12 @@ class SshSessionPool {
       alias: host.keyAlias,
       publicBlob: publicBlob,
       certificateBlob: cert.blob,
+      onKeyMissing: _recordKeyFailure,
     );
+  }
+
+  void _recordKeyFailure(KeyMissingFailure failure) {
+    _keyFailures[failure.alias] = failure;
   }
 
   Future<void> disconnect(String hostId) async {
