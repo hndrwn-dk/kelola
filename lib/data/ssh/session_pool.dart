@@ -134,7 +134,25 @@ class SshSessionPool {
     _recordKeyFailure(KeyMissingFailure(alias, reason));
   }
 
+  /// Bumped by every [clearKeyFailures]. A presence scan reads it first and
+  /// drops its result if a new key arrived meanwhile (see [noteKeyFailures]).
+  int get keyResetGeneration => _keyResetGeneration;
+  int _keyResetGeneration = 0;
+
+  /// Blocks every alias in [reasons], unless a key reset happened since
+  /// [generation] was read: a stale scan must not block the new key.
+  void noteKeyFailures(
+    Map<String, KeyMissingReason> reasons, {
+    required int generation,
+  }) {
+    if (generation != _keyResetGeneration) {
+      return;
+    }
+    reasons.forEach(noteKeyFailure);
+  }
+
   void clearKeyFailures() {
+    _keyResetGeneration++;
     if (_keyFailures.isEmpty) {
       return;
     }

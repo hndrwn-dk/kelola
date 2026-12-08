@@ -86,10 +86,16 @@ final orphanedKeysProvider =
   // A key can also fail while signing (iOS cannot tell ahead of time).
   final sub = pool.keyFailureChanges.listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
+  final generation = pool.keyResetGeneration;
   final hosts = await ref.watch(hostsProvider.future);
   final orphaned =
       await ref.watch(keyPresenceCheckProvider).orphanedAliases(hosts);
-  orphaned.forEach(pool.noteKeyFailure);
+  if (generation != pool.keyResetGeneration) {
+    // A new key was enrolled while this scan ran; its answer is stale.
+    // regenerateKey already invalidated this provider for a fresh scan.
+    return pool.keyFailureReasons;
+  }
+  pool.noteKeyFailures(orphaned, generation: generation);
   return {...pool.keyFailureReasons, ...orphaned};
 });
 

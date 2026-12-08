@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/data/db/database.dart';
 import 'package:kelola/data/db/host_repository.dart';
@@ -13,6 +14,7 @@ import 'package:kelola/data/ssh/session_pool.dart';
 import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/probes/host_facts_probe.dart';
+import 'package:kelola/providers.dart';
 
 /// M60.1: a key alias the DB references but the device no longer holds (or
 /// holds but can no longer use) is a typed [KeyMissingFailure], and the pool
@@ -271,6 +273,40 @@ void main() {
     });
   });
 
+  group('orphanedKeysProvider', () {
+    test('a scan that started before a key reset does not block the new key',
+        () async {
+      final db = KelolaDatabase.memory();
+      final repo = HostRepository(db);
+      await repo.saveDeviceKey(blobB64: 'AAAA', backend: 'strongbox');
+      await repo.insert(
+        alias: 'edge',
+        address: '10.0.0.2',
+        port: 22,
+        username: 'ops',
+      );
+      final gate = Completer<void>();
+      final signer = _FakeSigner(presence: KeyPresence.missing, gate: gate);
+      final pool = _SocketCountingPool(repository: repo, signer: signer);
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          hardwareSignerProvider.overrideWithValue(signer),
+          sessionPoolProvider.overrideWithValue(pool),
+        ],
+      );
+      final scan = container.read(orphanedKeysProvider.future);
+      await pumpEventQueue();
+      // Enroll a new key finishes while the scan waits on the keystore.
+      pool.clearKeyFailures();
+      gate.complete();
+      await scan;
+      expect(pool.keyFailureReasons, isEmpty);
+      container.dispose();
+      await db.close();
+    });
+  });
+
   group('KeyPresenceCheck', () {
     late KelolaDatabase db;
     late HostRepository repo;
@@ -458,13 +494,19 @@ class _DummySocket implements SSHSocket {
 }
 
 class _FakeSigner implements HardwareSigner, KeyPresenceSource {
-  _FakeSigner({required this.presence, this.throwOnCheck = false});
+  _FakeSigner({
+    required this.presence,
+    this.throwOnCheck = false,
+    this.gate,
+  });
 
   final KeyPresence presence;
   final bool throwOnCheck;
+  final Completer<void>? gate;
 
   @override
   Future<KeyPresence> keyPresence(String alias) async {
+    await gate?.future;
     if (throwOnCheck) {
       throw PlatformException(code: 'boom');
     }
