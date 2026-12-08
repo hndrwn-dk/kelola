@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -204,6 +206,56 @@ void main() {
       expect(pool.socketOpens, 0);
     });
 
+    test('signer failure wrapped by dartssh2 surfaces as KeyMissingFailure',
+        () async {
+      // dartssh2 3.3.1 wraps a signer exception as
+      // SSHAuthAbortError(SSHInternalError(e)) before auth completes.
+      final pool = _SignerAbortPool(repository: repo);
+      await expectLater(
+        pool.execute(host, const HostFactsProbe()),
+        throwsA(
+          isA<KeyMissingFailure>()
+              .having((e) => e.reason, 'reason', KeyMissingReason.invalidated),
+        ),
+      );
+      expect(pool.socketOpens, 1);
+      expect(pool.keyFailureReasons, {
+        host.keyAlias: KeyMissingReason.invalidated,
+      });
+
+      await expectLater(
+        pool.execute(host, const HostFactsProbe()),
+        throwsA(isA<KeyMissingFailure>()),
+      );
+      expect(pool.socketOpens, 1, reason: 'second try must not dial');
+    });
+
+    test('openSession (tunnels, terminal) also unwraps the signer failure',
+        () async {
+      final pool = _SignerAbortPool(repository: repo);
+      await expectLater(
+        pool.openSession(host),
+        throwsA(isA<KeyMissingFailure>()),
+      );
+    });
+
+    test('key failure changes are announced once per change', () async {
+      final pool = _SocketCountingPool(
+        repository: repo,
+        signer: _FakeSigner(presence: KeyPresence.present),
+      );
+      var events = 0;
+      final sub = pool.keyFailureChanges.listen((_) => events++);
+      pool.noteKeyFailure('a', KeyMissingReason.missing);
+      pool.noteKeyFailure('a', KeyMissingReason.missing);
+      pool.noteKeyFailure('a', KeyMissingReason.invalidated);
+      pool.clearKeyFailures();
+      pool.clearKeyFailures();
+      await pumpEventQueue();
+      expect(events, 3);
+      await sub.cancel();
+    });
+
     test('the refusal is audited as a failure', () async {
       final pool = _SocketCountingPool(
         repository: repo,
@@ -338,6 +390,71 @@ class _SocketCountingPool extends SshSessionPool {
     socketOpens++;
     throw const _StopAtSocket();
   }
+}
+
+class _SignerAbortPool extends SshSessionPool {
+  _SignerAbortPool({required super.repository})
+      : super(
+          signer: _FakeSigner(presence: KeyPresence.present),
+          hostKeys: HostKeyPolicy(repository),
+          publicBlob: () => Uint8List(8),
+        );
+
+  int socketOpens = 0;
+
+  @override
+  Future<SSHSocket> connectSocket(
+    Host host,
+    Set<String> visiting, {
+    UnknownHostKeyHandler? onUnknownHostKey,
+  }) async {
+    socketOpens++;
+    return _DummySocket();
+  }
+
+  @override
+  Future<SSHClient> createAndAuthenticateClient({
+    required SSHSocket socket,
+    required String username,
+    required List<SSHIdentity>? identities,
+    required Future<bool> Function(String type, Uint8List fingerprint)
+        onVerifyHostKey,
+    FutureOr<String?> Function()? onPasswordRequest,
+    SSHAgentHandler? agentHandler,
+  }) async {
+    throw SSHAuthAbortError(
+      'Connection closed before authentication',
+      SSHInternalError(
+        KeyMissingFailure('kelola-user', KeyMissingReason.invalidated),
+      ),
+    );
+  }
+}
+
+class _DummySocket implements SSHSocket {
+  final _controller = StreamController<Uint8List>();
+
+  @override
+  Stream<Uint8List> get stream => _controller.stream;
+
+  @override
+  StreamSink<List<int>> get sink => _controller.sink;
+
+  @override
+  Future<void> get done => _controller.done;
+
+  @override
+  Future<void> close() async {
+    await _controller.close();
+  }
+
+  @override
+  void destroy() {
+    _controller.close();
+  }
+
+  @override
+  Future<void> flush() async {}
 }
 
 class _FakeSigner implements HardwareSigner, KeyPresenceSource {

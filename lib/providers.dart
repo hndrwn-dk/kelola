@@ -82,12 +82,15 @@ final keyPresenceCheckProvider = Provider<KeyPresenceCheck>((ref) {
 /// never stored. Also tells the pool, so those hosts get no SSH attempt.
 final orphanedKeysProvider =
     FutureProvider<Map<String, KeyMissingReason>>((ref) async {
+  final pool = ref.watch(sessionPoolProvider);
+  // A key can also fail while signing (iOS cannot tell ahead of time).
+  final sub = pool.keyFailureChanges.listen((_) => ref.invalidateSelf());
+  ref.onDispose(sub.cancel);
   final hosts = await ref.watch(hostsProvider.future);
   final orphaned =
       await ref.watch(keyPresenceCheckProvider).orphanedAliases(hosts);
-  final pool = ref.read(sessionPoolProvider);
   orphaned.forEach(pool.noteKeyFailure);
-  return orphaned;
+  return {...pool.keyFailureReasons, ...orphaned};
 });
 
 final appLockPortProvider = Provider<AppLockPort>((ref) {

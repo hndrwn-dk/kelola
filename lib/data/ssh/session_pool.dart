@@ -118,13 +118,52 @@ class SshSessionPool {
   /// Key aliases known not to sign on this phone (M60.1), from the start-up
   /// presence check or a failed sign. In memory only; a new key clears it.
   final Map<String, KeyMissingFailure> _keyFailures = {};
+  final _keyFailureChanges = StreamController<void>.broadcast();
+
+  /// Fires when the set of blocked aliases changes, so the host list can
+  /// badge a key that failed while signing (iOS reports it present before).
+  Stream<void> get keyFailureChanges => _keyFailureChanges.stream;
+
+  /// Alias → reason for every alias currently blocked.
+  Map<String, KeyMissingReason> get keyFailureReasons => {
+        for (final e in _keyFailures.entries) e.key: e.value.reason,
+      };
 
   /// Blocks [alias] until [clearKeyFailures]: no socket opens for it.
   void noteKeyFailure(String alias, KeyMissingReason reason) {
-    _keyFailures[alias] = KeyMissingFailure(alias, reason);
+    _recordKeyFailure(KeyMissingFailure(alias, reason));
   }
 
-  void clearKeyFailures() => _keyFailures.clear();
+  void clearKeyFailures() {
+    if (_keyFailures.isEmpty) {
+      return;
+    }
+    _keyFailures.clear();
+    _keyFailureChanges.add(null);
+  }
+
+  /// The signer's failure inside a dartssh2 error, recorded; else null.
+  ///
+  /// dartssh2 3.3.1 reports a signer exception as
+  /// `SSHAuthAbortError(SSHInternalError(e))`; the identity callback has
+  /// usually recorded it already, so the alias's entry is used too.
+  KeyMissingFailure? _keyFailureIn(Object e, String alias) {
+    Object? inner = e;
+    if (inner is SSHAuthAbortError) {
+      inner = inner.reason;
+    }
+    if (inner is SSHInternalError) {
+      inner = inner.error;
+    }
+    if (inner is KeyMissingFailure) {
+      _recordKeyFailure(inner);
+      return inner;
+    }
+    if (e is SSHAuthAbortError || e is SSHAuthFailError) {
+      return _keyFailures[alias];
+    }
+    return null;
+  }
 
   /// Throws [KeyMissingFailure] before any socket opens when [alias] cannot
   /// sign, so a host never sees an auth attempt from a key that is not here
@@ -378,7 +417,7 @@ class SshSessionPool {
         rethrow;
       }
       if (e is KeyMissingFailure) {
-        _keyFailures[e.alias] = e;
+        _recordKeyFailure(e);
         rethrow;
       }
       if (e is SSHAuthAbortError || e is SSHHostkeyError) {
@@ -386,12 +425,13 @@ class SshSessionPool {
         if (mismatch != null) {
           throw mismatch;
         }
-        throw SshUnavailableException(describeSshError(e));
       }
-      // dartssh2 may wrap an error from the signer; the identity recorded it.
-      final keyFailure = _keyFailures[host.keyAlias];
-      if (keyFailure != null && e is SSHAuthFailError) {
+      final keyFailure = _keyFailureIn(e, host.keyAlias);
+      if (keyFailure != null) {
         throw keyFailure;
+      }
+      if (e is SSHAuthAbortError || e is SSHHostkeyError) {
+        throw SshUnavailableException(describeSshError(e));
       }
       rethrow;
     }
@@ -854,6 +894,12 @@ class SshSessionPool {
           throw mismatch;
         }
       }
+      if (!usePassword) {
+        final keyFailure = _keyFailureIn(e, host.keyAlias);
+        if (keyFailure != null) {
+          throw keyFailure;
+        }
+      }
       rethrow;
     }
   }
@@ -1006,7 +1052,11 @@ class SshSessionPool {
   }
 
   void _recordKeyFailure(KeyMissingFailure failure) {
+    if (_keyFailures[failure.alias]?.reason == failure.reason) {
+      return;
+    }
     _keyFailures[failure.alias] = failure;
+    _keyFailureChanges.add(null);
   }
 
   Future<void> disconnect(String hostId) async {

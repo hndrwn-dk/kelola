@@ -66,7 +66,30 @@ Future<void> showKeyMissingSheet(
   if (enroll != true || !context.mounted) {
     return;
   }
-  await ref.read(enrollmentProvider.notifier).regenerateKey();
+  await _enrollNewKey(context, ref, host);
+}
+
+Future<void> _enrollNewKey(
+  BuildContext context,
+  WidgetRef ref,
+  Host host,
+) async {
+  try {
+    await ref.read(enrollmentProvider.notifier).regenerateKey();
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Could not make a new key.'),
+          action: SnackBarAction(
+            label: 'Retry',
+            onPressed: () => _enrollNewKey(context, ref, host),
+          ),
+        ),
+      );
+    }
+    return;
+  }
   if (!context.mounted) {
     return;
   }
