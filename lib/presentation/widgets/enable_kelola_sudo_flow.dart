@@ -12,13 +12,20 @@ import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/k8s/k8s_reader.dart';
 import 'package:kelola/domain/k8s/kubectl.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/probes/host_facts_probe.dart';
+import 'package:kelola/domain/probes/php_fpm_lens_probe.dart';
 import 'package:kelola/domain/probes/sudo_flavor_probe.dart';
 import 'package:kelola/domain/probes/sudoers_install_probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
+import 'package:kelola/domain/services/php_fpm_lens.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/services/web_lens.dart';
+import 'package:kelola/presentation/screens/db_lens_screen.dart'
+    show dbReadGrant;
+import 'package:kelola/presentation/screens/php_fpm_lens_screen.dart'
+    show phpFpmReadGrant;
 import 'package:kelola/presentation/screens/web_lens_screen.dart';
 import 'package:kelola/domain/sudo/kelola_sudo_files.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
@@ -60,7 +67,8 @@ String kelolaSudoersGroupsLabel(Set<KelolaSudoersGroup> groups) {
 /// Always installs the full set available for [facts] (Packages, Firewall,
 /// Host power, Flush caches, Services, Processes, Containers and Logs when
 /// present). No per-group picker. In the same tap, with the same password:
-/// the web lens lines (M52c), the login joins `systemd-journal` (M52d), old
+/// the lens read lines (web M52c; PHP-FPM and, on classic sudo, the
+/// databases M53), the login joins `systemd-journal` (M52d), old
 /// `kelola-units` lines move into the main file (M52d), and on a `k3s` or
 /// `kubectl` host the read-only `kelola-reader` Kubernetes account is set up
 /// or its token renewed (M52e).
@@ -163,23 +171,41 @@ Future<bool> runEnableKelolaSudoFlow({
           hintUnit: hint?.kind == SudoHintKind.systemd ? hint?.unit : null,
         )
       : const <WebUnitGate>[];
-  // One tap covers the web lenses too (M52c): their exact read lines go to
+  // One tap covers the lenses too (M52c, M53): their exact read lines go to
   // kelola-web with the same password, through the same host-side checks.
-  final webServices = _hostWebLensServices(cached, webService);
-  final webLabel = webServices.isEmpty
-      ? ''
-      : ' Also adds exact read-only lines for the '
-            '${webServices.map((s) => descriptorFor(s.id).label).join(' and ')} '
-            'lens to $kelolaWebSudoersPath.';
+  final hostLenses = enableLensServices(cached, webService);
+  // M53 Decision 2: database lines on classic sudo only, and only for a
+  // database with a sudo leg (PostgreSQL).
+  final dbClassicOnly =
+      sudo is! ClassicSudo &&
+      hostLenses.any(
+        (s) =>
+            descriptorFor(s.id).family == ServiceFamily.database &&
+            dbHasSudoLeg(s.id),
+      );
 
   // The exact lens lines the preview shows; anything else the host names
   // later is shown again before it is written.
   final previewed = <ServiceId, List<String>>{
-    for (final s in webServices)
+    for (final s in hostLenses)
       s.id:
-          webReadGrantFor(host: host, service: s, facts: resolved)?.lines ??
+          _lensGrant(host: host, service: s, facts: resolved, sudo: sudo)
+              ?.lines ??
           const [],
   };
+  // Web lenses stay even without a first line: their certificate and log
+  // lines may follow the read. PHP-FPM's log line needs its `-t` line, and a
+  // database line is all or nothing.
+  final lensServices = [
+    for (final s in hostLenses)
+      if (descriptorFor(s.id).family == ServiceFamily.web ||
+          previewed[s.id]!.isNotEmpty)
+        s,
+  ];
+  final webLabel = lensServices.isEmpty
+      ? ''
+      : ' Also adds exact read-only lines for the '
+            '${enableLensLabel(lensServices)} to $kelolaWebSudoersPath.';
 
   final reviewed = await showModalBottomSheet<bool>(
     context: context,
@@ -194,7 +220,8 @@ Future<bool> runEnableKelolaSudoFlow({
       units: units,
       retireUnits: retireUnits,
       journalGroup: journalGroup,
-      webLines: [for (final s in webServices) ...?previewed[s.id]],
+      webLines: [for (final s in lensServices) ...?previewed[s.id]],
+      dbClassicOnly: dbClassicOnly,
       k8sFlavor: k8sFlavor,
     ),
   );
@@ -253,10 +280,12 @@ Future<bool> runEnableKelolaSudoFlow({
                 'passwordless (sudo -n).',
                 style: KelolaType.body(color: ctx.kc.muted, size: 13),
               ),
-              if (webServices.isNotEmpty) ...[
+              if (lensServices.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text(
-                  webGrantSheetFooter,
+                  lensGrantSheetFooter([
+                    for (final s in lensServices) ...?previewed[s.id],
+                  ]),
                   style: KelolaType.body(color: ctx.kc.dim, size: 12),
                 ),
               ],
@@ -334,19 +363,21 @@ Future<bool> runEnableKelolaSudoFlow({
       if (installed.journalGroup == JournalGroupOutcome.added) {
         await _relearnJournalAccess(ref, host);
       }
-      for (final service in webServices) {
+      var lensUnconfirmed = false;
+      for (final service in lensServices) {
         if (!context.mounted) break;
-        notes.addAll(
-          await _installWebLensRules(
-            context: context,
-            ref: ref,
-            host: host,
-            facts: resolved,
-            service: service,
-            previewed: previewed[service.id] ?? const [],
-            password: password.read,
-          ),
+        final lens = await _installLensRules(
+          context: context,
+          ref: ref,
+          host: host,
+          facts: resolved,
+          sudo: sudo,
+          service: service,
+          previewed: previewed[service.id] ?? const [],
+          password: password.read,
         );
+        notes.addAll(lens.notes);
+        if (!lens.confirmed) lensUnconfirmed = true;
       }
       if (k8sReader && context.mounted) {
         notes.addAll(
@@ -361,7 +392,13 @@ Future<bool> runEnableKelolaSudoFlow({
       }
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('sudoers installed · verified')),
+          SnackBar(
+            content: Text(
+              lensUnconfirmed
+                  ? enableLensUnconfirmedSnack
+                  : 'sudoers installed · verified',
+            ),
+          ),
         );
       }
       if (notes.isNotEmpty && context.mounted) {
@@ -404,6 +441,21 @@ Future<bool> runEnableKelolaSudoFlow({
   }
 }
 
+/// The snackbar when the main file went in but a lens rule write failed or
+/// gave no answer, so those lines may or may not be on the host.
+const enableLensUnconfirmedSnack =
+    'sudoers installed · some lens rules not confirmed';
+
+/// The note for [service] when its lens rule write failed or gave no answer.
+GrantNote lensUnconfirmedNote(DetectedService service) => (
+  lead:
+      '${descriptorFor(service.id).label}: could not confirm its lens rules '
+      'in ',
+  path: kelolaWebSudoersPath,
+  tail:
+      '. Check Host details → Kelola sudo rules, or run Enable again.',
+);
+
 /// The STACK cache for [host]; empty when there is none.
 Future<List<DetectedService>> _cachedServices(WidgetRef ref, Host host) async {
   try {
@@ -414,19 +466,68 @@ Future<List<DetectedService>> _cachedServices(WidgetRef ref, Host host) async {
   }
 }
 
-/// M52c: the host's own nginx / Apache services (never a container) from the
-/// STACK cache, plus [current] (the lens that asked), one per id.
-List<DetectedService> _hostWebLensServices(
+/// M52c, M53: the host's own services with a lens (never a container) from
+/// the STACK cache, plus [current] (the lens that asked), one per id, in
+/// [ServiceId] order: nginx, Apache, the databases, PHP-FPM.
+List<DetectedService> enableLensServices(
   List<DetectedService> cached,
   DetectedService? current,
 ) {
   final byId = <ServiceId, DetectedService>{};
   for (final s in [?current, ...cached]) {
-    if (hasLens(s.id) && !s.inContainer) {
-      byId.putIfAbsent(s.id, () => s);
-    }
+    if (!s.inContainer) byId.putIfAbsent(s.id, () => s);
   }
-  return byId.values.toList();
+  return [for (final id in ServiceId.values) ?byId[id]];
+}
+
+/// `nginx lens`, `nginx and PHP-FPM lenses`, `nginx, MariaDB and PHP-FPM
+/// lenses`.
+String enableLensLabel(List<DetectedService> services) {
+  final names = [for (final s in services) descriptorFor(s.id).label];
+  if (names.isEmpty) return '';
+  final list = names.length == 1
+      ? names.single
+      : '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
+  return '$list ${names.length == 1 ? 'lens' : 'lenses'}';
+}
+
+/// M53 Decision 2: on sudo-rs or an unknown sudo the preview offers no
+/// database line and says this instead.
+const enableDbClassicOnlyCopy =
+    'Database rules need classic sudo; use the setup SQL in the lens.';
+
+/// [service]'s lens read grant: the web lens's, PHP-FPM's, or a database's
+/// (classic [sudo] only). [webLens] / [fpmLens] add the lines a read names
+/// (certificates, logs and the tools that read them).
+WebSudoersGrant? _lensGrant({
+  required Host host,
+  required DetectedService service,
+  required HostFacts facts,
+  required SudoFlavor sudo,
+  WebLens? webLens,
+  PhpFpmLens? fpmLens,
+}) {
+  return switch (descriptorFor(service.id).family) {
+    ServiceFamily.web => webReadGrantFor(
+      host: host,
+      service: service,
+      facts: facts,
+      lens: webLens,
+    ),
+    ServiceFamily.database => dbReadGrant(
+      host: host,
+      service: service,
+      facts: facts,
+      flavor: sudo,
+    ),
+    _ when service.id == ServiceId.phpFpm => phpFpmReadGrant(
+      host: host,
+      service: service,
+      facts: facts,
+      lens: fpmLens,
+    ),
+    _ => null,
+  };
 }
 
 /// M52d: the login joined systemd-journal, which only a new login sees.
@@ -468,52 +569,84 @@ List<GrantNote> journalGroupNotes(JournalGroupOutcome outcome, String login) {
 /// M52c: installs [service]'s lens read lines in [kelolaWebSudoersPath] with
 /// the password the user already gave, through the same `WebSudoersGrant`
 /// and host-side checks as the old per-lens grant. Certificate and log
-/// paths come from the config dump, which may need the first lines, so the
-/// lens is read again once and a second round adds what it found. Only
-/// [previewed] lines and lines the user adds in [confirmExtraWebLensLines]
-/// are written. [password] is read before each write; null (cleared) stops.
-/// Returns what the host left out; a failure here never undoes the main
-/// file.
-Future<List<GrantNote>> _installWebLensRules({
+/// paths come from the config dump (web) or the lens read (PHP-FPM's log
+/// and `tail`), which may need the first lines, so the lens is read again
+/// once and a second round adds what it found. A database line needs no
+/// read: one round. Only [previewed] lines and lines the user adds in
+/// [confirmExtraWebLensLines] are written. [password] is read before each
+/// write; null (cleared) stops. Returns what the host left out, and
+/// `confirmed: false` when a write failed or gave no answer (with a
+/// [lensUnconfirmedNote]); a failure here never undoes the main file.
+Future<({List<GrantNote> notes, bool confirmed})> _installLensRules({
   required BuildContext context,
   required WidgetRef ref,
   required Host host,
   required HostFacts facts,
+  required SudoFlavor sudo,
   required DetectedService service,
   required List<String> previewed,
   required String? Function() password,
 }) async {
   final notes = <GrantNote>[];
-  Future<WebLens?> read() async {
-    try {
-      return await runHostProbe(
-        ref: ref,
-        context: context,
-        host: host,
-        facts: facts,
-        probe: WebLensProbe(
-          id: service.id,
-          binaries: service.binaries,
-          unit: service.unit,
-        ),
+  final family = descriptorFor(service.id).family;
+  final reads = family == ServiceFamily.web || service.id == ServiceId.phpFpm;
+
+  /// The grant after a fresh lens read, and whether that read succeeded.
+  Future<({WebSudoersGrant? grant, bool read})> readGrant() async {
+    if (!reads) {
+      return (
+        grant: _lensGrant(host: host, service: service, facts: facts, sudo: sudo),
+        read: true,
       );
-    } catch (_) {
-      return null;
     }
+    WebLens? webLens;
+    PhpFpmLens? fpmLens;
+    try {
+      if (family == ServiceFamily.web) {
+        webLens = await runHostProbe(
+          ref: ref,
+          context: context,
+          host: host,
+          facts: facts,
+          probe: WebLensProbe(
+            id: service.id,
+            binaries: service.binaries,
+            unit: service.unit,
+          ),
+        );
+      } else {
+        fpmLens = await runHostProbe(
+          ref: ref,
+          context: context,
+          host: host,
+          facts: facts,
+          probe: PhpFpmLensProbe(service: service, allowSudo: false),
+        );
+      }
+    } catch (_) {
+      // The first round still writes the previewed lines.
+    }
+    return (
+      grant: _lensGrant(
+        host: host,
+        service: service,
+        facts: facts,
+        sudo: sudo,
+        webLens: webLens,
+        fpmLens: fpmLens,
+      ),
+      read: webLens != null || fpmLens != null,
+    );
   }
 
+  var confirmed = true;
   final approved = <String>{...previewed};
   final declined = <String>{};
   final installed = <String>{};
   for (var round = 0; round < 2 && context.mounted; round++) {
-    final lens = await read();
+    final (:grant, :read) = await readGrant();
     if (!context.mounted) break;
-    final full = webReadGrantFor(
-      host: host,
-      service: service,
-      facts: facts,
-      lens: lens,
-    );
+    final full = grant;
     if (full == null) break;
     final extra = [
       for (final l in full.lines)
@@ -528,8 +661,8 @@ Future<List<GrantNote>> _installWebLensRules({
       if (!context.mounted) break;
       (ok ? approved : declined).addAll(extra);
     }
-    final grant = full.onlyLines(approved);
-    if (grant == null || grant.lines.every(installed.contains)) break;
+    final written = full.onlyLines(approved);
+    if (written == null || written.lines.every(installed.contains)) break;
     final pass = password();
     if (pass == null || pass.isEmpty) break;
     try {
@@ -538,7 +671,7 @@ Future<List<GrantNote>> _installWebLensRules({
         context: context,
         host: host,
         facts: facts,
-        probe: WebSudoersGrantProbe(grant),
+        probe: WebSudoersGrantProbe(written),
         stdinBytes: utf8.encode('$pass\n'),
       );
       notes
@@ -548,25 +681,39 @@ Future<List<GrantNote>> _installWebLensRules({
       notes
         ..clear()
         ..addAll(webGrantNotes(config: e.config, skipped: e.skipped));
-    } on KelolaException catch (e) {
-      // e.g. an untrusted binary: nothing installed for this lens.
+    } on WebGrantUntrustedException catch (e) {
+      // The host answered: an untrusted binary, nothing installed.
       notes
         ..clear()
         ..add((lead: e.message, path: '', tail: ''));
       break;
+    } on KelolaException catch (e) {
+      // e.g. a lost connection or a timeout: the host's answer is unknown,
+      // so the lines are not claimed.
+      notes
+        ..clear()
+        ..add((lead: e.message, path: '', tail: ''))
+        ..add(lensUnconfirmedNote(service));
+      confirmed = false;
+      break;
     } catch (_) {
+      notes.add(lensUnconfirmedNote(service));
+      confirmed = false;
       break;
     }
-    installed.addAll(grant.lines);
+    installed.addAll(written.lines);
     // A full lens read already named the certificates and logs.
-    if (lens != null) break;
+    if (read) break;
   }
-  return notes;
+  return (notes: notes, confirmed: confirmed);
 }
 
 /// Title of the sheet that shows lens lines found after the preview.
+/// PHP-FPM only ever adds its error log.
 String webExtraLinesTitle(DetectedService service) =>
-    'Add ${descriptorFor(service.id).label} certificate and log lines?';
+    service.id == ServiceId.phpFpm
+    ? 'Add ${descriptorFor(service.id).label} log lines?'
+    : 'Add ${descriptorFor(service.id).label} certificate and log lines?';
 
 /// Body of that sheet.
 const webExtraLinesBody =
@@ -653,6 +800,32 @@ const webOneTapCertsLaterNote =
     '$kelolaWebSudoersPath are kept; remove stale ones in '
     '$kelolaSudoRulesPlace.';
 
+/// The grant sheet's trade-off line for the lens [lines] about to be
+/// written: who they run as (root; PostgreSQL's line as postgres), and the
+/// config test's host-side check only when a config-test line (`-t`, `-T`,
+/// `-S`, `-M`) is among them. [webGrantSheetFooter] for the web lenses.
+String lensGrantSheetFooter(List<String> lines) {
+  final pg = lines.any((l) => l.contains(' ALL=(postgres) '));
+  final root = lines.any((l) => l.contains(' ALL=(root) '));
+  final runs = pg && !root
+      ? 'as postgres'
+      : pg
+      ? 'as root (the PostgreSQL line as postgres)'
+      : 'as root';
+  final configTest = lines.any(
+    (l) =>
+        l.contains(' ALL=(root) ') &&
+        const [' -t', ' -T', ' -S', ' -M'].any(l.endsWith),
+  );
+  return 'These rules let this login run the listed commands $runs.'
+      '${configTest ? ' $_configTestFooter' : ''}';
+}
+
+const _configTestFooter =
+    'The config test loads modules named in the server config, so Kelola '
+    'adds it only when that config and its module directories are '
+    'root-owned and not writable by others.';
+
 /// The web grant sheet's trade-off line (fix 1: enforced on the host).
 const webGrantSheetFooter =
     'These rules let this login run the listed commands as root. The config '
@@ -722,8 +895,12 @@ class _EnableSudoPreviewSheet extends StatelessWidget {
     this.retireUnits = false,
     this.journalGroup = false,
     this.webLines = const [],
+    this.dbClassicOnly = false,
     this.k8sFlavor = KubectlFlavor.none,
   });
+
+  /// M53: a database lens is on the host, but its line needs classic sudo.
+  final bool dbClassicOnly;
 
   /// M52e: the host's Kubernetes CLI; `k3s` and `kubectl` get the reader.
   final KubectlFlavor k8sFlavor;
@@ -832,6 +1009,13 @@ class _EnableSudoPreviewSheet extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 webOneTapCertsLaterNote,
+                style: KelolaType.body(color: c.muted, size: 12),
+              ),
+            ],
+            if (dbClassicOnly) ...[
+              const SizedBox(height: 8),
+              Text(
+                enableDbClassicOnlyCopy,
                 style: KelolaType.body(color: c.muted, size: 12),
               ),
             ],

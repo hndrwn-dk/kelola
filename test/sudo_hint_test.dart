@@ -503,4 +503,27 @@ void main() {
       );
     });
   });
+
+  test('MariaDB and Oracle MySQL: read through the login only, no sudo '
+      'line offered', () {
+    for (final (service, label) in [('mysql', 'MySQL'), ('mariadb', 'MariaDB')]) {
+      final hint = kelolaSudoHint(
+        user: 'hendra',
+        context: SudoHintContext.webServices(service: service),
+      );
+      expect(
+        hint.body,
+        contains("Kelola reads $label only through this login's own access"),
+      );
+      expect(hint.body, isNot(contains('Enable Kelola sudo')), reason: service);
+      expect(hint.snippet, isNot(contains('NOPASSWD')), reason: service);
+      expect(hint.snippet, contains('No sudoers line for $label.'));
+    }
+    // PostgreSQL keeps its line.
+    final pg = kelolaSudoHint(
+      user: 'hendra',
+      context: SudoHintContext.webServices(service: 'postgres'),
+    );
+    expect(pg.body, contains('Enable Kelola sudo'));
+  });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -240,10 +242,23 @@ String? webReloadDisabledReason({
   required Host host,
   required DetectedService service,
   required WebLens lens,
+}) => lensReloadDisabledReason(
+  readOnly: host.readOnly,
+  service: service,
+  configOk: lens.configOk,
+);
+
+/// [webReloadDisabledReason] for any lens with a config-tested reload (web
+/// servers, PHP-FPM): read-only host, unsafe target, then a failed config
+/// test.
+String? lensReloadDisabledReason({
+  required bool readOnly,
+  required DetectedService service,
+  required bool? configOk,
 }) {
-  if (host.readOnly) return 'Host is read-only.';
+  if (readOnly) return 'Host is read-only.';
   if (webReloadProbeFor(service) == null) return 'Service unit unknown.';
-  if (lens.configOk == false) return 'Config test failed.';
+  if (configOk == false) return 'Config test failed.';
   return null;
 }
 
@@ -261,10 +276,7 @@ String webLensTitle(DetectedService service) {
 /// binary is missing or unsafe.
 ConfigTestedReloadProbe? webReloadProbeFor(DetectedService service) {
   final unit = service.unit;
-  final testBin = safeWebBinary(
-    service.binaries,
-    webConfigTestBinaryNames(service.id),
-  );
+  final testBin = configTestBinaryFor(service);
   if (!isSafeReloadTarget(id: service.id, unit: unit, testBin: testBin)) {
     return null;
   }
@@ -574,6 +586,8 @@ class _WebLensScreenState extends ConsumerState<WebLensScreen> {
         _facts = facts;
         _lens = lens;
       });
+      // Cache only: the lens never waits on it.
+      unawaited(_rememberModPhp(host, lens));
       final outdated = await _checkOutdatedGrant(host, facts, lens);
       if (mounted) setState(() => _outdated = outdated);
     } catch (e) {
@@ -582,6 +596,30 @@ class _WebLensScreenState extends ConsumerState<WebLensScreen> {
       if (mounted) setState(() => _error = describeSshError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// M53: an Apache host read that listed its modules keeps whether mod_php
+  /// is loaded, for the LAMP label. A container never writes it, nor does a
+  /// read whose `-M` failed. Cache only: a store failure changes nothing.
+  Future<void> _rememberModPhp(Host host, WebLens lens) async {
+    final modPhp = lens.modPhp;
+    if (widget.service.id != ServiceId.apache ||
+        widget.service.inContainer ||
+        modPhp == null) {
+      return;
+    }
+    try {
+      final store = await ref.read(serviceLensStoreProvider.future);
+      await store.updateMemo(
+        host.id,
+        (m) => m.copyWith(
+          apacheModPhp: modPhp,
+          modPhpReadAt: DateTime.now().toUtc(),
+        ),
+      );
+    } catch (_) {
+      // Cache only.
     }
   }
 

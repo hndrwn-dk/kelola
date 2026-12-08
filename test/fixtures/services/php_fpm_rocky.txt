@@ -1,0 +1,44 @@
+---ACTIVE---
+|active
+---CONFTEST---
+|[02-Dec-2026 09:00:00] NOTICE: configuration file /etc/php-fpm.conf test is successful
+|
+@rc=0
+---POOLS---
+@file=/etc/php-fpm.d/api.conf
+|[api]
+|listen = 127.0.0.1:9001
+|user = nginx
+|group = nginx
+|pm = ondemand
+|pm.max_children = 10
+|pm.max_requests = 500
+@file=/etc/php-fpm.d/www.conf
+|[www]
+|user = apache
+|group = apache
+|listen = /run/php-fpm/www.sock
+|pm = dynamic
+|pm.max_children = 50
+|pm.start_servers = 5
+|pm.min_spare_servers = 5
+|pm.max_spare_servers = 35
+|slowlog = /var/log/php-fpm/www-slow.log
+---PROCS---
+@read=ok
+@conf=/etc/php-fpm.conf
+|    700      1  172800  18200 php-fpm: master process (/etc/php-fpm.conf)
+|    741    700  172700  10240 php-fpm: pool www
+|    742    700  172700  10300 php-fpm: pool www
+|    743    700  172700  10100 php-fpm: pool www
+|    744    700  172700  10050 php-fpm: pool www
+|    745    700  172700  10400 php-fpm: pool www
+---ERRLOG---
+@path=/var/log/php-fpm/error.log
+@read=ok
+|[01-Dec-2026 06:00:01] NOTICE: fpm is running, pid 700
+|[01-Dec-2026 06:00:01] NOTICE: ready to handle connections
+|[02-Dec-2026 07:12:03] WARNING: [pool www] seems busy (you may need to increase pm.start_servers, or pm.min/max_spare_servers), spawning 8 children, there are 0 idle, and 12 total children
+|[02-Dec-2026 07:12:04] WARNING: [pool www] seems busy (you may need to increase pm.start_servers, or pm.min/max_spare_servers), spawning 16 children, there are 1 idle, and 20 total children
+|[02-Dec-2026 07:40:10] WARNING: [pool www] child 812 exited on signal 11 (SIGSEGV) after 2081.42 seconds from start
+|[02-Dec-2026 07:40:10] NOTICE: [pool www] child 900 started

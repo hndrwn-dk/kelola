@@ -1,0 +1,33 @@
+@leg=plain
+|kelola:version
+|kelola:version
+|VERSION()
+|10.11.6-MariaDB-0+deb12u1
+|kelola:status
+|kelola:status
+|Variable_name	Value
+|Innodb_buffer_pool_read_requests	5000
+|Innodb_buffer_pool_reads	20
+|Threads_connected	4
+|Uptime	600
+|kelola:vars
+|kelola:vars
+|Variable_name	Value
+|max_connections	151
+|read_only	ON
+|kelola:processlist
+|kelola:processlist
+|kelola:replica
+|kelola:replica
+|Level	Code	Message
+|Error	1227	Access denied; you need (at least one of) the SUPER, SLAVE MONITOR privilege(s) for this operation
+|kelola:slave
+|kelola:slave
+|Level	Code	Message
+|Error	1227	Access denied; you need (at least one of) the SUPER, SLAVE MONITOR privilege(s) for this operation
+|kelola:slave:done
+|kelola:slave:done
+|kelola:sizes
+|kelola:sizes
+|name	bytes
+|shop_prod	5368709120

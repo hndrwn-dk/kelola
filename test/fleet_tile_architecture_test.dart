@@ -26,6 +26,10 @@ void main() {
     expect(src.contains('WebLensProbe'), isFalse);
     expect(src.contains('ServiceDetectProbe'), isFalse);
     expect(src.contains('ConfigTestedReloadProbe'), isFalse);
+    expect(src.contains('DbLensProbe'), isFalse);
+    expect(src.contains('PhpFpmLensProbe'), isFalse);
+    expect(src.contains('db_lens_probe'), isFalse);
+    expect(src.contains('php_fpm_lens_probe'), isFalse);
     expect(src.contains('web_lens_probe'), isFalse);
     expect(src.contains('service_detect_probe'), isFalse);
     expect(src.contains('config_tested_reload_probe'), isFalse);

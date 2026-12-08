@@ -9,7 +9,9 @@ import 'package:kelola/data/fleet/fleet_probe_selection_store.dart';
 import 'package:kelola/data/services/service_lens_store.dart';
 import 'package:kelola/domain/entitlement/entitlement.dart';
 import 'package:kelola/domain/hosts/host.dart';
+import 'package:kelola/domain/services/lens_memo.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/services/stack_label.dart';
 import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/presentation/fleet/fleet_service_filter.dart';
 import 'package:kelola/presentation/screens/fleet_screen.dart';
@@ -43,7 +45,61 @@ class _Locked implements Entitlement {
   String? get priceLabel => null;
 }
 
+final lemp = [ServiceId.nginx, ServiceId.mariadb, ServiceId.phpFpm];
+
 void main() {
+  test('stackCounts counts only fleet hosts, drops zeros, enum order', () {
+    final cache = {
+      'a': det(lemp),
+      'b': det(lemp),
+      'c': det([ServiceId.nginx, ServiceId.postgres, ServiceId.phpFpm]),
+      'gone': det(lemp),
+      'nolabel': det([ServiceId.nginx]),
+    };
+    final counts = stackCounts(cache, const {}, ['a', 'b', 'c', 'nolabel', 'x']);
+    expect(counts, {StackLabel.lemp: 2, StackLabel.lepp: 1});
+    expect(counts.keys.toList(), [StackLabel.lemp, StackLabel.lepp]);
+  });
+
+  test('stackCounts uses the apache mod_php memo; no cache never counts', () {
+    final apache = det([ServiceId.apache, ServiceId.mysql]);
+    final cache = {'a': apache, 'b': apache};
+    final memos = {'a': const LensMemo(apacheModPhp: true)};
+    expect(stackCounts(cache, memos, ['a', 'b', 'nocache']), {
+      StackLabel.lamp: 1,
+    });
+  });
+
+  test("stackPillLabel 'LEMP 3'", () {
+    expect(stackPillLabel(StackLabel.lemp, 3), 'LEMP 3');
+  });
+
+  test('matchesServiceFilter service and stack picks', () {
+    final d = det(lemp);
+    expect(matchesServiceFilter(d, null, null), isTrue);
+    expect(matchesServiceFilter(null, null, null), isTrue);
+    expect(
+      matchesServiceFilter(d, null, const ServiceFilterPick(ServiceId.nginx)),
+      isTrue,
+    );
+    expect(
+      matchesServiceFilter(d, null, const ServiceFilterPick(ServiceId.apache)),
+      isFalse,
+    );
+    expect(
+      matchesServiceFilter(d, null, const StackFilterPick(StackLabel.lemp)),
+      isTrue,
+    );
+    expect(
+      matchesServiceFilter(d, null, const StackFilterPick(StackLabel.lamp)),
+      isFalse,
+    );
+    expect(
+      matchesServiceFilter(null, null, const StackFilterPick(StackLabel.lemp)),
+      isFalse,
+    );
+  });
+
   test('counts only hosts in the fleet', () {
     final cache = {
       'a': det([ServiceId.nginx, ServiceId.postgres]),
@@ -61,11 +117,11 @@ void main() {
     expect(servicePillLabel(ServiceId.apache, 1), 'apache 1');
   });
 
-  test('matchesService null rules', () {
-    expect(matchesService(null, ServiceId.nginx), isFalse);
-    expect(matchesService(null, null), isTrue);
-    expect(matchesService(det([ServiceId.nginx]), null), isTrue);
-    expect(matchesService(det([ServiceId.nginx]), ServiceId.apache), isFalse);
+  test('matchesServiceFilter: no detection never matches a service pick', () {
+    expect(
+      matchesServiceFilter(null, null, const ServiceFilterPick(ServiceId.nginx)),
+      isFalse,
+    );
   });
 
   group('fleet screen', () {
@@ -187,6 +243,78 @@ void main() {
       await tester.tap(find.text('NGINX 1'));
       await tester.pump();
       expect(find.text('alpha'), findsWidgets);
+      expect(find.text('bravo'), findsNothing);
+      await done(tester);
+    });
+
+    testWidgets('LEMP pill follows service pills; swaps with nginx; AND tag',
+        (tester) async {
+      await tester.runAsync(() async {
+        final a = await addHost('alpha', tags: ['prod']);
+        final b = await addHost('bravo', tags: ['dev']);
+        final c = await addHost('charlie', tags: ['prod']);
+        await store.write(a.id, det(lemp));
+        await store.write(b.id, det(lemp));
+        await store.write(c.id, det([ServiceId.nginx]));
+      });
+      await pump(tester);
+
+      expect(find.text('LEMP 2'), findsOneWidget);
+      final nginxX = tester.getTopLeft(find.text('NGINX 3')).dx;
+      expect(tester.getTopLeft(find.text('LEMP 2')).dx, greaterThan(nginxX));
+
+      await tester.tap(find.text('LEMP 2'));
+      await tester.pump();
+      expect(find.text('alpha'), findsWidgets);
+      expect(find.text('bravo'), findsWidgets);
+      expect(find.text('charlie'), findsNothing);
+
+      await tester.tap(find.text('PROD'));
+      await tester.pump();
+      expect(find.text('alpha'), findsWidgets);
+      expect(find.text('bravo'), findsNothing);
+
+      // Single select: picking nginx replaces the stack pick.
+      await tester.tap(find.text('NGINX 3'));
+      await tester.pump();
+      expect(find.text('charlie'), findsWidgets);
+      expect(find.text('alpha'), findsWidgets);
+
+      await tester.tap(find.text('LEMP 2'));
+      await tester.pump();
+      expect(find.text('charlie'), findsNothing);
+      await done(tester);
+    });
+
+    testWidgets("empty copy 'No hosts with this stack.' after a tag change",
+        (tester) async {
+      await tester.runAsync(() async {
+        final a = await addHost('alpha', tags: ['prod']);
+        final b = await addHost('bravo', tags: ['dev']);
+        await store.write(a.id, det(lemp));
+        await store.write(b.id, det([ServiceId.postgres]));
+      });
+      await pump(tester);
+
+      await tester.tap(find.text('DEV'));
+      await tester.pump();
+      await tester.tap(find.text('LEMP 1'));
+      await tester.pump();
+      expect(find.text('No hosts with this stack.'), findsOneWidget);
+      await done(tester);
+    });
+
+    testWidgets('a host with no cache never counts toward a stack',
+        (tester) async {
+      await tester.runAsync(() async {
+        final a = await addHost('alpha');
+        await addHost('bravo');
+        await store.write(a.id, det(lemp));
+      });
+      await pump(tester);
+      expect(find.text('LEMP 1'), findsOneWidget);
+      await tester.tap(find.text('LEMP 1'));
+      await tester.pump();
       expect(find.text('bravo'), findsNothing);
       await done(tester);
     });

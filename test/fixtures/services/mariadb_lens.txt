@@ -1,0 +1,46 @@
+@leg=plain
+|kelola:version
+|kelola:version
+|VERSION()
+|10.11.6-MariaDB-0+deb12u1
+|kelola:status
+|kelola:status
+|Variable_name	Value
+|Aborted_connects	3
+|Innodb_buffer_pool_read_requests	98234112
+|Innodb_buffer_pool_reads	10422
+|Questions	1834521
+|Slow_queries	12
+|Threads_connected	42
+|Threads_running	3
+|Uptime	864000
+|kelola:vars
+|kelola:vars
+|Variable_name	Value
+|max_connections	151
+|read_only	OFF
+|kelola:processlist
+|kelola:processlist
+|ID	USER	DB	COMMAND	TIME	STATE	LEFT(INFO,120)
+|5	event_scheduler	NULL	Daemon	864000	Waiting on empty queue	NULL
+|8812	shop	shop_prod	Query	412	Sending data	SELECT o.id, o.total FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'open'
+|8820	shop	shop_prod	Query	3	Updating	UPDATE carts SET touched_at = NOW() WHERE id = 991\nAND owner = 7
+|kelola:replica
+|kelola:replica
+|kelola:slave
+|kelola:slave
+|kelola:slave:done
+|kelola:slave:done
+|kelola:sizes
+|kelola:sizes
+|name	bytes
+|shop_prod	5368709120
+|wordpress	812646400
+|analytics	402653184
+|mysql	10518528
+|crm	8388608
+|wiki	6291456
+|sys	32768
+|test1	16384
+|test2	16384
+|blank	NULL

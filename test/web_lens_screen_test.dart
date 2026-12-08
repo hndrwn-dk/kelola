@@ -398,6 +398,7 @@ void main() {
     Future<void> pumpLens(
       WidgetTester tester, {
       DetectedService service = _nginx,
+      ServiceLensStore? store,
     }) async {
       tester.view.physicalSize = const Size(1080, 4000);
       tester.view.devicePixelRatio = 1;
@@ -410,7 +411,7 @@ void main() {
             hostRepositoryProvider.overrideWithValue(repo),
             sessionPoolProvider.overrideWithValue(pool),
             serviceLensStoreProvider.overrideWith(
-              (ref) async => ServiceLensStore.memory(),
+              (ref) async => store ?? ServiceLensStore.memory(),
             ),
             hardwareSignerProvider.overrideWithValue(_BoomSigner()),
             enrollmentProvider.overrideWith(_ReadyEnrollment.new),
@@ -433,6 +434,58 @@ void main() {
     StatCard card(WidgetTester tester, String label) => tester
         .widgetList<StatCard>(find.byType(StatCard))
         .firstWhere((s) => s.label == label);
+
+    group('mod_php memo', () {
+      const apache = DetectedService(
+        id: ServiceId.apache,
+        state: ServiceState.running,
+        unit: 'apache2.service',
+        binaries: {'apache2ctl': '/usr/sbin/apache2ctl'},
+      );
+      WebLens apacheLens(bool? modPhp) => WebLens(
+        id: ServiceId.apache,
+        readAt: DateTime.now().toUtc(),
+        activeState: 'active',
+        configOk: true,
+        modPhp: modPhp,
+      );
+
+      testWidgets('an Apache host read writes what -M said', (tester) async {
+        final store = ServiceLensStore.memory();
+        for (final mod in [true, false]) {
+          pool.lens = apacheLens(mod);
+          await pumpLens(tester, service: apache, store: store);
+          final memo = await store.readMemo(host.id);
+          expect(memo?.apacheModPhp, mod);
+          expect(memo?.modPhpReadAt, isNotNull);
+          await dispose(tester);
+        }
+      });
+
+      testWidgets('an unknown -M, nginx or a container writes nothing',
+          (tester) async {
+        for (final (service, lens) in [
+          (apache, apacheLens(null)),
+          (_nginx, _healthyLens()),
+          (
+            const DetectedService(
+              id: ServiceId.apache,
+              state: ServiceState.running,
+              container: 'web',
+              binaries: {'apache2ctl': '/usr/sbin/apache2ctl'},
+            ),
+            apacheLens(true),
+          ),
+        ]) {
+          final store = ServiceLensStore.memory();
+          pool.lens = lens;
+          await pumpLens(tester, service: service, store: store);
+          expect(await store.readMemo(host.id), isNull,
+              reason: '${service.id.name} ${service.container}');
+          await dispose(tester);
+        }
+      });
+    });
 
     testWidgets('band summary copy', (tester) async {
       pool.lens = _healthyLens();

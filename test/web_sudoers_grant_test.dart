@@ -6,11 +6,16 @@ import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/facts/enums.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/probes/config_tested_reload_probe.dart';
+import 'package:kelola/domain/probes/db_lens_probe.dart';
 import 'package:kelola/domain/probes/sudoers_install_probe.dart';
 import 'package:kelola/domain/probes/web_lens_probe.dart';
+import 'package:kelola/domain/services/db_lens.dart';
+import 'package:kelola/domain/services/db_lens_sql.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
 import 'package:kelola/domain/sudo/sudo_flavor.dart';
+import 'package:kelola/domain/sudo/sudoers_escape.dart';
 import 'package:kelola/domain/sudo/sudoers_install_script.dart';
 import 'package:kelola/domain/sudo/unit_sudoers_grant.dart';
 import 'package:kelola/domain/sudo/web_sudoers_grant.dart';
@@ -104,6 +109,8 @@ void main() {
         [
           '$_prefix/usr/sbin/apache2ctl -t',
           '$_prefix/usr/sbin/apache2ctl -S',
+          // M53: lists the modules (mod_php for the LAMP label).
+          '$_prefix/usr/sbin/apache2ctl -M',
           '$_prefix/bin/tail -n 60 /var/log/apache2/error.log',
           '$_prefix/bin/tail -n 2000 /var/log/apache2/access.log',
         ],
@@ -128,6 +135,7 @@ void main() {
       expect(lines, [
         '$_prefix/usr/sbin/apachectl -t',
         '$_prefix/usr/sbin/apachectl -S',
+        '$_prefix/usr/sbin/apachectl -M',
       ]);
       // The probes run the first safe binary; when that one may not be
       // granted, no other binary stands in for it.
@@ -268,13 +276,47 @@ void main() {
     });
 
     test('lines identical for classic and sudo-rs', () {
-      // No flavor goes in, so no flavor can change a line; and nothing in a
-      // line means something different to classic sudo and sudo-rs (no
-      // regex, no wildcard, no escapes).
+      // M53: the flavor only decides whether the database lines exist
+      // (Decision 2). Every web and PHP-FPM line is the same for any
+      // flavor, and nothing in one means something different to classic
+      // sudo and sudo-rs (no regex, no wildcard, no escapes).
       final src = File('lib/domain/sudo/web_sudoers_grant.dart')
           .readAsStringSync();
-      expect(src, isNot(contains('SudoFlavor')));
       expect(src, isNot(contains('supportsArgRegex')));
+      for (final (id, bins) in [
+        (ServiceId.nginx, _nginxBins),
+        (ServiceId.apache, const {'apachectl': '/usr/sbin/apachectl'}),
+        (ServiceId.phpFpm, const {'php-fpm': '/usr/sbin/php-fpm'}),
+      ]) {
+        List<String> lines(SudoFlavor? f) => webGrantLines(
+          user: 'hendr',
+          id: id,
+          unit: 'php-fpm.service',
+          binaries: bins,
+          toolPaths: _tools,
+          certPaths: const ['/etc/ssl/certs/a.pem'],
+          errorLog: '/var/log/x/error.log',
+          accessLog: '/var/log/x/access.log',
+          flavor: f,
+        );
+        final base = lines(null);
+        expect(base, isNotEmpty, reason: id.name);
+        for (final f in const <SudoFlavor>[
+          ClassicSudo(1, 9, 15),
+          SudoRs('0.2.13'),
+          UnknownSudo(),
+        ]) {
+          expect(lines(f), base, reason: '${id.name} $f');
+        }
+        for (final line in base) {
+          expect(
+            RegExp(r'[*?\[\]^$\\!,:=]')
+                .hasMatch(line.substring(_prefix.length)),
+            isFalse,
+            reason: line,
+          );
+        }
+      }
       for (final line in _nginxLines()) {
         expect(
           RegExp(r'[*?\[\]^$\\!,:=]').hasMatch(line.substring(_prefix.length)),
@@ -317,6 +359,8 @@ void main() {
       }
     });
 
+    // M53: PHP-FPM needs its own binary, and the databases a classic sudo
+    // flavor (see the M53 group); with neither, only nginx and Apache.
     test('only nginx and Apache have lens lines', () {
       for (final id in ServiceId.values) {
         final lines = webGrantLines(
@@ -1410,12 +1454,14 @@ cp "\$src" "\$dst"''');
       expect(
         () => probe.parse('$webGrantUntrustedMarker $b64\n', '', 5),
         throwsA(
-          isA<KelolaException>().having(
-            (e) => e.message,
-            'message',
-            'Not granted: /usr/sbin/nginx is not root-owned or is writable '
-                'by others.',
-          ),
+          isA<WebGrantUntrustedException>()
+              .having((e) => e.binary, 'binary', '/usr/sbin/nginx')
+              .having(
+                (e) => e.message,
+                'message',
+                'Not granted: /usr/sbin/nginx is not root-owned or is '
+                    'writable by others.',
+              ),
         ),
       );
       // Even with exit 0 and the OK marker, an untrusted binary fails.
@@ -2245,14 +2291,28 @@ cp "\$src" "\$dst"''');
         configFiles: configFiles,
       )!;
 
-      bool configLine(String l) =>
-          l.endsWith(' -t') || l.endsWith(' -T') || l.endsWith(' -S');
+      /// The grant's config test lines ([WebGrantLineKind.configTest]):
+      /// `-t`, `-T` / `-S`, and Apache's `-M`. The config gate keeps or
+      /// drops them together.
+      List<String> configLines(WebSudoersGrant g) => [
+        for (final (i, l) in g.lines.indexed)
+          if (g.lineKinds[i] == WebGrantLineKind.configTest) l,
+      ];
+
+      /// The lines a config refusal leaves in place.
+      List<String> nonConfigLines(WebSudoersGrant g) => [
+        for (final (i, l) in g.lines.indexed)
+          if (g.lineKinds[i] != WebGrantLineKind.configTest) l,
+      ];
+
+      /// `-t` and `-T` (nginx); `-t`, `-S` and `-M` (Apache).
+      int configLineCount(ServiceId id) => id == ServiceId.apache ? 3 : 2;
 
       void expectKept(ProcessResult r, WebSudoersGrant g) {
         expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
         expect(r.stdout, isNot(contains(webGrantConfigMarker)));
         expect(target.readAsLinesSync().skip(1), g.lines);
-        expect(g.lines.where(configLine), hasLength(2));
+        expect(configLines(g), hasLength(configLineCount(g.id)));
         final res = WebSudoersGrantProbe(
           g,
         ).parse(r.stdout as String, r.stderr as String, r.exitCode);
@@ -2268,10 +2328,7 @@ cp "\$src" "\$dst"''');
         expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
         expect(r.stdout, contains(webGrantOkMarker));
         // Only the config test lines are left out; the cert line stays.
-        final kept = [
-          for (final l in g.lines)
-            if (!configLine(l)) l,
-        ];
+        final kept = nonConfigLines(g);
         expect(kept, isNotEmpty);
         expect(target.readAsLinesSync().skip(1), kept);
         final res = WebSudoersGrantProbe(
@@ -2453,10 +2510,7 @@ cp "\$src" "\$dst"''');
           final res = WebSudoersGrantProbe(g).parse(r.stdout as String, '', 0);
           expect(res.config?.reason, WebConfigRefusalReason.loop);
           expect(res.config?.path, startsWith('${t.conf.path}/sites-enabled/'));
-          expect(target.readAsLinesSync().skip(1), [
-            for (final l in g.lines)
-              if (!configLine(l)) l,
-          ]);
+          expect(target.readAsLinesSync().skip(1), nonConfigLines(g));
         });
 
         test('$shell: reaching the entry cap drops them', () async {
@@ -2516,7 +2570,7 @@ cp "\$src" "\$dst"''');
           final t = nginxTree();
           Process.runSync('chmod', ['775', '${t.conf.path}/sites-enabled']);
           final g = grant(ServiceId.nginx);
-          expect(g.lines.every(configLine), isTrue);
+          expect(configLines(g), g.lines);
           final r = await run(scriptFor(g, t.stub), shell);
           expect(r.exitCode, webGrantNothingExit, reason: '${r.stdout}${r.stderr}');
           expect(r.stdout, isNot(contains(webGrantOkMarker)));
@@ -3289,8 +3343,8 @@ cp "\$src" "\$dst"''');
                   : {'nginx': bin},
             )!;
             // Only the config test lines: a refusal leaves nothing to add.
-            expect(g.lines.where(configLine), hasLength(2));
-            expect(g.lines, hasLength(2));
+            expect(configLines(g), hasLength(configLineCount(id)));
+            expect(g.lines, hasLength(configLineCount(id)));
             // Production locations and owners: no prefix, no stub.
             final sw = Stopwatch()..start();
             if (target.existsSync()) target.deleteSync();
@@ -3404,10 +3458,753 @@ cp "\$src" "\$dst"''');
       }
     });
 
+    // M53 Task 7: the PHP-FPM branch of the config gate, run through the unit
+    // gate shell (the same `kelola_cfg`, with the binary walked first) under
+    // dash and busybox sh, on a Debian-like tree under the test prefix.
+    group('PHP-FPM config gate (real trees)', () {
+      String? bbDir;
+      final hasDash =
+          !Platform.isWindows &&
+          Process.runSync('sh', ['-c', 'command -v dash']).exitCode == 0;
+
+      setUpAll(() {
+        if (Platform.isWindows) return;
+        final which = Process.runSync('sh', ['-c', 'command -v busybox']);
+        final bb = (which.stdout as String).trim();
+        if (which.exitCode != 0 || bb.isEmpty) return;
+        final d = Directory.systemTemp.createTempSync('kelola_bb');
+        final r = Process.runSync(bb, ['--install', '-s', d.path]);
+        if (r.exitCode == 0 && File('${d.path}/find').existsSync()) {
+          bbDir = d.path;
+        } else {
+          d.deleteSync(recursive: true);
+        }
+      });
+
+      tearDownAll(() {
+        final d = bbDir;
+        if (d != null) Directory(d).deleteSync(recursive: true);
+      });
+
+      bool go(String shell) {
+        if (!ready()) return false;
+        if (shell == 'busybox' && bbDir == null) {
+          markTestSkipped('busybox is not installed here');
+          return false;
+        }
+        if (shell == 'dash' && !hasDash) {
+          markTestSkipped('dash is not installed here');
+          return false;
+        }
+        return true;
+      }
+
+      String b64(String s) => base64Encode(utf8.encode(s));
+
+      File file(String path, {String mode = '644', String body = ''}) {
+        final f = File(path)..writeAsStringSync(body);
+        Process.runSync('chmod', [mode, f.path]);
+        return f;
+      }
+
+      /// Untrusted: owned by `nobody` as root, else group-writable (the
+      /// runner counts as an owner). Returns the reason the gate gives.
+      WebConfigRefusalReason untrust(String path) {
+        if (isRoot) {
+          Process.runSync('chown', ['nobody', path]);
+          return WebConfigRefusalReason.owner;
+        }
+        Process.runSync('chmod', ['g+w', path]);
+        return WebConfigRefusalReason.mode;
+      }
+
+      /// A stub php-fpm whose `-i` prints phpinfo lines naming [ini],
+      /// [scan], [ext] and the compiled php.ini directory [cpath] (`(none)`
+      /// when null); anything else fails. Like PHP, it reports [ini] as
+      /// `(none)` when the login cannot read it.
+      String stub({String? ini, String? scan, String? ext, String? cpath}) =>
+          file(
+        '${sub('sbin').path}/php-fpm8.3',
+        mode: '755',
+        body: '#!/bin/sh\n'
+            '[ "\$1" = -i ] || exit 1\n'
+            "i='${ini ?? '(none)'}'\n"
+            '[ "\$i" = "(none)" ] || [ ! -e "\$i" ] || [ -r "\$i" ] || '
+            "i='(none)'\n"
+            'echo "phpinfo()"\n'
+            'echo "PHP Version => 8.3.6"\n'
+            'echo\n'
+            'echo "Configuration File (php.ini) Path => ${cpath ?? '(none)'}"\n'
+            'echo "Loaded Configuration File => \$i"\n'
+            'echo "Scan this dir for additional .ini files => '
+            '${scan ?? '(none)'}"\n'
+            'echo "Additional .ini files parsed => (none)"\n'
+            'echo\n'
+            'echo "extension_dir => ${ext ?? '(none)'} => '
+            '${ext ?? '(none)'}"\n',
+      ).path;
+
+      /// A Debian-like PHP-FPM 8.3 tree: FPM main config including
+      /// `pool.d/*.conf`, php.ini, a scan dir whose ini links to
+      /// mods-available, and the extension dir.
+      ({String stub, Directory fpm, Directory scan, File ini}) tree({
+        String? fpmConf,
+        String iniBody = '[PHP]\nengine = On\n',
+        String opcacheIni = '; priority=10\nzend_extension=opcache.so\n',
+      }) {
+        final fpm = sub('etc/php/8.3/fpm');
+        final pool = sub('etc/php/8.3/fpm/pool.d');
+        file(
+          '${pool.path}/www.conf',
+          body: '[www]\nuser = www-data\nlisten = /run/php/php8.3-fpm.sock\n',
+        );
+        file(
+          '${fpm.path}/php-fpm.conf',
+          body: fpmConf ??
+              '[global]\npid = /run/php/php8.3-fpm.pid\n'
+                  'include=${pool.path}/*.conf\n',
+        );
+        final ini = file('${fpm.path}/php.ini', body: iniBody);
+        final scan = sub('etc/php/8.3/fpm/conf.d');
+        final mods = sub('etc/php/8.3/mods-available');
+        file('${mods.path}/opcache.ini', body: opcacheIni);
+        final link = Link('${scan.path}/10-opcache.ini');
+        if (link.existsSync()) link.deleteSync();
+        link.createSync('../../mods-available/opcache.ini');
+        final ext = sub('usr/lib/php/20230831');
+        file('${ext.path}/opcache.so');
+        return (
+          stub: stub(
+            ini: ini.path,
+            scan: scan.path,
+            ext: ext.path,
+            cpath: fpm.path,
+          ),
+          fpm: fpm,
+          scan: scan,
+          ini: ini,
+        );
+      }
+
+      const marker = 'KELOLA_TEST_UNIT';
+
+      /// Runs the unit gate for `php8.3-fpm.service` with [serverStub] in
+      /// place of `/usr/sbin/php-fpm8.3`; returns (passed, refusal).
+      Future<(bool, WebGrantConfigRefusal?)> gate(
+        String serverStub,
+        String shell,
+      ) async {
+        var sh = webUnitConfigGateShell(
+          [
+            const WebUnitGate(
+              unit: 'php8.3-fpm.service',
+              id: ServiceId.phpFpm,
+              binary: '/usr/sbin/php-fpm8.3',
+            ),
+          ],
+          marker,
+          owners,
+          root.path,
+        );
+        expect(sh, contains("'${b64('/usr/sbin/php-fpm8.3')}'"));
+        sh = sh.replaceAll(
+          "'${b64('/usr/sbin/php-fpm8.3')}'",
+          "'${b64(serverStub)}'",
+        );
+        final script = 'set -eu\n$sh'
+            r'printf "KELOLA_RESULT=%s\n" "$KELOLA_U0"';
+        final argv = shell == 'busybox'
+            ? ['env', 'PATH=$bbDir', 'busybox', 'sh', '-c', script]
+            : ['env', 'PATH=/usr/bin:/bin', 'dash', '-c', script];
+        final r = await Process.run(argv.first, argv.sublist(1));
+        final out = r.stdout as String;
+        expect(r.exitCode, 0, reason: '$out${r.stderr}');
+        expect(out, contains('KELOLA_RESULT='), reason: '$out${r.stderr}');
+        final passed = out.contains('KELOLA_RESULT=1');
+        final m = RegExp(
+          '^$marker ${b64('php8.3-fpm.service')} (\\S+) (\\S+)\$',
+          multiLine: true,
+        ).firstMatch(out);
+        expect(passed, m == null, reason: out);
+        return (
+          passed,
+          m == null
+              ? null
+              : webGrantConfigRefusal(
+                  '$webGrantConfigMarker ${m.group(1)} ${m.group(2)}',
+                ),
+        );
+      }
+
+      void refused(
+        (bool, WebGrantConfigRefusal?) res, {
+        required String path,
+        required WebConfigRefusalReason reason,
+      }) {
+        expect(res.$1, isFalse);
+        expect(res.$2, isNotNull);
+        expect(res.$2!.path, path);
+        expect(res.$2!.reason, reason);
+      }
+
+      for (final shell in const ['dash', 'busybox']) {
+        test('$shell: a root-owned PHP-FPM tree passes', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final (passed, refusal) = await gate(t.stub, shell);
+          expect(refusal, isNull);
+          expect(passed, isTrue);
+        });
+
+        test('$shell: a group-writable pool.d/www.conf is refused (mode)', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final www = '${t.fpm.path}/pool.d/www.conf';
+          Process.runSync('chmod', ['g+w', www]);
+          refused(
+            await gate(t.stub, shell),
+            path: www,
+            reason: WebConfigRefusalReason.mode,
+          );
+        });
+
+        test('$shell: an absolute extension= outside the roots is walked', () async {
+          if (!go(shell)) return;
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          final why = untrust(evil);
+          final t = tree(opcacheIni: 'zend_extension=opcache.so\nextension=$evil\n');
+          refused(await gate(t.stub, shell), path: evil, reason: why);
+        });
+
+        test('$shell: php_admin_value[extension] in a pool is walked', () async {
+          if (!go(shell)) return;
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          final why = untrust(evil);
+          final t = tree();
+          File('${t.fpm.path}/pool.d/www.conf').writeAsStringSync(
+            '[www]\nphp_admin_value[extension] = $evil\n',
+          );
+          refused(await gate(t.stub, shell), path: evil, reason: why);
+        });
+
+        test('$shell: a relative include= is unsupported', () async {
+          if (!go(shell)) return;
+          final t = tree(fpmConf: '[global]\ninclude=relative/*.conf\n');
+          refused(
+            await gate(t.stub, shell),
+            path: '${t.fpm.path}/php-fpm.conf',
+            reason: WebConfigRefusalReason.unsupported,
+          );
+        });
+
+        test('$shell: an include= to a writable directory outside the roots is refused', () async {
+          if (!go(shell)) return;
+          final pools = sub('home/u/pools');
+          file('${pools.path}/a.conf', body: '[a]\n');
+          final why = untrust(pools.path);
+          final t = tree(
+            fpmConf: '[global]\ninclude=${pools.path}/*.conf\n',
+          );
+          refused(await gate(t.stub, shell), path: pools.path, reason: why);
+        });
+
+        test('$shell: opcache.preload runs code at startup: unsupported', () async {
+          if (!go(shell)) return;
+          final t = tree(
+            opcacheIni: 'zend_extension=opcache.so\n'
+                'opcache.preload=/var/www/preload.php\n',
+          );
+          refused(
+            await gate(t.stub, shell),
+            path: '${root.path}/etc/php/8.3/mods-available/opcache.ini',
+            reason: WebConfigRefusalReason.unsupported,
+          );
+        });
+
+        test('$shell: an extension= with a variable or a relative path is refused', () async {
+          if (!go(shell)) return;
+          for (final v in [r'${HOME}/x.so', 'sub/x.so', '"../x.so"']) {
+            final t = tree(iniBody: '[PHP]\nextension=$v\n');
+            final (passed, r) = await gate(t.stub, shell);
+            expect(passed, isFalse, reason: v);
+            expect(r!.path, t.ini.path, reason: v);
+            expect(r.reason, WebConfigRefusalReason.unreadable, reason: v);
+          }
+        });
+
+        test('$shell: no PHP config root at all is missing', () async {
+          if (!go(shell)) return;
+          final s = stub();
+          refused(
+            await gate(s, shell),
+            path: '${root.path}/etc/php',
+            reason: WebConfigRefusalReason.missing,
+          );
+        });
+
+        test('$shell: -i naming a php.ini that is not root-controlled is refused', () async {
+          if (!go(shell)) return;
+          if (!Directory('/tmp').existsSync()) {
+            markTestSkipped('no /tmp here');
+            return;
+          }
+          final x = File('/tmp/kelola_php_${pid}_x.ini')
+            ..writeAsStringSync('[PHP]\n');
+          addTearDown(() {
+            if (x.existsSync()) x.deleteSync();
+          });
+          final t = tree();
+          final s = stub(ini: x.path, scan: t.scan.path, cpath: t.fpm.path);
+          final (passed, r) = await gate(s, shell);
+          expect(passed, isFalse);
+          // /tmp is world-writable: its chain fails before the file.
+          expect(x.path.startsWith(r!.path), isTrue, reason: r.path);
+          expect(
+            r.reason,
+            anyOf(WebConfigRefusalReason.mode, WebConfigRefusalReason.owner),
+          );
+        });
+
+        test('$shell: a dot-named .ini in the scan dir is read too', () async {
+          if (!go(shell)) return;
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          final why = untrust(evil);
+          final t = tree();
+          file('${t.scan.path}/.evil.ini', body: 'extension=$evil\n');
+          refused(await gate(t.stub, shell), path: evil, reason: why);
+        });
+
+        test('$shell: a pool-level extension_dir is unsupported', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final www = '${t.fpm.path}/pool.d/www.conf';
+          File(www).writeAsStringSync(
+            '[www]\nphp_admin_value[extension_dir] = ${root.path}/home/u\n'
+            'php_admin_value[extension] = evil.so\n',
+          );
+          refused(
+            await gate(t.stub, shell),
+            path: www,
+            reason: WebConfigRefusalReason.unsupported,
+          );
+        });
+
+        test('$shell: -i naming no php.ini while one exists is refused', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final s = stub(scan: t.scan.path, cpath: t.fpm.path);
+          refused(
+            await gate(s, shell),
+            path: t.ini.path,
+            reason: WebConfigRefusalReason.unreadable,
+          );
+        });
+
+        test('$shell: another version php.ini does not refuse 8.3', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          file('${sub('etc/php/7.4/fpm').path}/php.ini', body: '[PHP]\n');
+          final (passed, refusal) = await gate(t.stub, shell);
+          expect(refusal, isNull);
+          expect(passed, isTrue);
+        });
+
+        test('$shell: a directory the login cannot search is refused', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final hidden = sub('etc/php/8.3/private', mode: '600');
+          refused(
+            await gate(t.stub, shell),
+            path: hidden.path,
+            reason: WebConfigRefusalReason.unreadable,
+          );
+        });
+
+        test('$shell: a php.ini the login cannot read is refused, not skipped', () async {
+          if (!go(shell)) return;
+          if (isRoot) {
+            markTestSkipped('root reads every file; needs a non-root login');
+            return;
+          }
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          untrust(evil);
+          final t = tree(iniBody: '[PHP]\nextension=$evil\n');
+          Process.runSync('chmod', ['000', t.ini.path]);
+          refused(
+            await gate(t.stub, shell),
+            path: t.ini.path,
+            reason: WebConfigRefusalReason.unreadable,
+          );
+        });
+
+        test('$shell: a scan dir the login cannot list is refused, not skipped', () async {
+          if (!go(shell)) return;
+          if (isRoot) {
+            markTestSkipped('root lists every directory; needs a non-root login');
+            return;
+          }
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          untrust(evil);
+          final t = tree();
+          file('${t.scan.path}/20-e.ini', body: 'extension=$evil\n');
+          Process.runSync('chmod', ['000', t.scan.path]);
+          final (passed, r) = await gate(t.stub, shell);
+          expect(passed, isFalse);
+          expect(r!.path, t.scan.path);
+          expect(r.reason, WebConfigRefusalReason.unreadable);
+        });
+
+        /// [tree]'s stub moved to `real/` and linked from `sbin/`, so PHP
+        /// searches `real/` (the resolved binary's directory) for php.ini.
+        String linkedStub(String stubPath) {
+          final real = '${sub('real').path}/php-fpm8.3';
+          File(stubPath).renameSync(real);
+          Link(stubPath).createSync(real);
+          return stubPath;
+        }
+
+        test('$shell: a php.ini beside the resolved binary is read', () async {
+          if (!go(shell)) return;
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          untrust(evil);
+          final t = tree();
+          final s = linkedStub(t.stub);
+          final ini = file(
+            '${root.path}/real/php.ini',
+            body: '[PHP]\nextension=$evil\n',
+          ).path;
+          final (passed, r) = await gate(s, shell);
+          expect(passed, isFalse);
+          // -i (the stub) names the compiled-dir php.ini, not this one.
+          expect(r!.path, anyOf(ini, evil));
+        });
+
+        test('$shell: a php.ini beside the resolved binary the login cannot read is refused', () async {
+          if (!go(shell)) return;
+          if (isRoot) {
+            markTestSkipped('root reads every file; needs a non-root login');
+            return;
+          }
+          final evil = file('${sub('home/u').path}/evil.so').path;
+          untrust(evil);
+          final t = tree();
+          final s = linkedStub(t.stub);
+          final ini = file(
+            '${root.path}/real/php.ini',
+            mode: '000',
+            body: '[PHP]\nextension=$evil\n',
+          ).path;
+          refused(
+            await gate(s, shell),
+            path: ini,
+            reason: WebConfigRefusalReason.unreadable,
+          );
+        });
+
+        test('$shell: a symlinked binary with nothing beside it passes', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final (passed, refusal) = await gate(linkedStub(t.stub), shell);
+          expect(refusal, isNull);
+          expect(passed, isTrue);
+        });
+
+        test('$shell: a -i value that is not a plain path is refused', () async {
+          if (!go(shell)) return;
+          final t = tree();
+          final s = stub(
+            ini: '${t.ini.path} x',
+            scan: t.scan.path,
+            cpath: t.fpm.path,
+          );
+          final (passed, r) = await gate(s, shell);
+          expect(passed, isFalse);
+          expect(r!.reason, WebConfigRefusalReason.unreadable);
+        });
+      }
+    });
+
     test('binaries are carried encoded, never raw', () {
       final sh = webBinaryTrustShell(['/usr/sbin/nginx']);
       expect(sh, contains(base64Encode(utf8.encode('/usr/sbin/nginx'))));
       expect(sh, isNot(contains('/usr/sbin/nginx')));
+    });
+  });
+
+  // M53 Task 7: PHP-FPM's `-t` and its unit lines run php-fpm as root, which
+  // loads its FPM config, php.ini, the scanned .ini files and every
+  // extension they name, so they get the same root-owned config gate.
+  group('PHP-FPM config gate', () {
+    const fpm = DetectedService(
+      id: ServiceId.phpFpm,
+      state: ServiceState.running,
+      unit: 'php8.3-fpm.service',
+      binaries: {
+        'php-fpm8.3': '/usr/sbin/php-fpm8.3',
+        'php-fpm7.4': '/usr/sbin/php-fpm7.4',
+      },
+    );
+
+    test('PHP-FPM units map to phpFpm; look-alikes do not', () {
+      for (final u in [
+        'php-fpm',
+        'php-fpm.service',
+        'php8.3-fpm',
+        'php8.3-fpm.service',
+        'php7.4-fpm.service',
+        'php83-fpm.service',
+        'php-fpm83',
+        'php-fpm83.service',
+        'php-fpm8',
+      ]) {
+        expect(webServerForUnit(u), ServiceId.phpFpm, reason: u);
+      }
+      for (final u in [
+        'php-fpm-exporter',
+        'php-fpm-exporter.service',
+        'php8.3-fpm-extra',
+        'php8.3-fpm-extra.service',
+        'php-fpm_exporter.service',
+        'php-fpm8.3',
+        'php8.3.1-fpm.service',
+        'php-fpm.socket',
+        'phpfpm.service',
+        'php8.3-fpm.service.service',
+        'xphp-fpm.service',
+      ]) {
+        expect(webServerForUnit(u), isNull, reason: u);
+      }
+      expect(webServerForUnit('nginx.service'), ServiceId.nginx);
+      expect(webServerForUnit('httpd'), ServiceId.apache);
+    });
+
+    test('the config-test binary: web as before, PHP-FPM the paired one', () {
+      expect(webConfigTestBinaryNames(ServiceId.phpFpm), isEmpty);
+      expect(configTestBinaryFor(fpm), '/usr/sbin/php-fpm8.3');
+      expect(
+        configTestBinaryFor(
+          const DetectedService(
+            id: ServiceId.nginx,
+            state: ServiceState.running,
+            binaries: _nginxBins,
+          ),
+        ),
+        '/usr/sbin/nginx',
+      );
+      expect(
+        configTestBinaryFor(
+          const DetectedService(
+            id: ServiceId.apache,
+            state: ServiceState.running,
+            binaries: {
+              'apache2': '/usr/sbin/apache2',
+              'apachectl': '/usr/sbin/apachectl',
+            },
+          ),
+        ),
+        '/usr/sbin/apachectl',
+      );
+      // A unit naming a version with no binary of it: never another one.
+      expect(
+        configTestBinaryFor(
+          const DetectedService(
+            id: ServiceId.phpFpm,
+            state: ServiceState.running,
+            unit: 'php8.2-fpm.service',
+            binaries: {'php-fpm7.4': '/usr/sbin/php-fpm7.4'},
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        configTestBinaryFor(
+          const DetectedService(
+            id: ServiceId.mariadb,
+            state: ServiceState.running,
+            binaries: {'mariadbd': '/usr/sbin/mariadbd'},
+          ),
+        ),
+        isNull,
+      );
+    });
+
+    test('reload target: PHP-FPM takes its paired binary; web unchanged', () {
+      expect(
+        isSafeReloadTarget(
+          id: ServiceId.phpFpm,
+          unit: 'php8.3-fpm.service',
+          testBin: configTestBinaryFor(fpm),
+        ),
+        isTrue,
+      );
+      for (final bin in [
+        '/usr/sbin/nginx',
+        '/usr/sbin/php-fpm-evil',
+        '/usr/sbin/../php-fpm8.3',
+        'php-fpm8.3',
+      ]) {
+        expect(
+          isSafeReloadTarget(
+            id: ServiceId.phpFpm,
+            unit: 'php8.3-fpm.service',
+            testBin: bin,
+          ),
+          isFalse,
+          reason: bin,
+        );
+      }
+      expect(
+        isSafeReloadTarget(
+          id: ServiceId.nginx,
+          unit: 'nginx.service',
+          testBin: '/usr/sbin/php-fpm8.3',
+        ),
+        isFalse,
+      );
+      expect(
+        isSafeReloadTarget(
+          id: ServiceId.nginx,
+          unit: 'nginx.service',
+          testBin: '/usr/sbin/nginx',
+        ),
+        isTrue,
+      );
+    });
+
+    test('8.3 running, 7.4 installed: one gate, the paired binary (RF4)', () {
+      final gates = webUnitGatesFor(services: const [fpm]);
+      expect(gates, hasLength(1));
+      expect(gates.single.unit, 'php8.3-fpm.service');
+      expect(gates.single.id, ServiceId.phpFpm);
+      expect(gates.single.binary, '/usr/sbin/php-fpm8.3');
+    });
+
+    test('a PHP-FPM hint unit uses the detected service, else no binary', () {
+      expect(
+        webUnitGatesFor(
+          services: const [fpm],
+          hintUnit: 'php8.3-fpm.service',
+        ).single.binary,
+        '/usr/sbin/php-fpm8.3',
+      );
+      final bare = webUnitGatesFor(
+        services: const [],
+        hintUnit: 'php-fpm.service',
+      );
+      expect(bare.single.id, ServiceId.phpFpm);
+      expect(bare.single.binary, isNull);
+      // A container PHP-FPM is never gated.
+      expect(
+        webUnitGatesFor(
+          services: const [
+            DetectedService(
+              id: ServiceId.phpFpm,
+              state: ServiceState.running,
+              unit: 'php8.3-fpm.service',
+              container: 'app',
+            ),
+          ],
+        ),
+        isEmpty,
+      );
+    });
+
+    test('no grantable php-fpm binary: the gate fails closed, runs nothing', () {
+      for (final bin in [
+        null,
+        '/usr/local/sbin/php-fpm8.3',
+        '/usr/sbin/nginx',
+        '/usr/sbin/php-fpm-evil',
+        '/home/u/php-fpm8.3',
+        '/usr/sbin/php8.3',
+      ]) {
+        final sh = webUnitConfigGateShell([
+          WebUnitGate(
+            unit: 'php8.3-fpm.service',
+            id: ServiceId.phpFpm,
+            binary: bin,
+          ),
+        ], 'KELOLA_T');
+        expect(sh, contains('KELOLA_U0=0'), reason: '$bin');
+        expect(sh, isNot(contains('kelola_cfg')), reason: '$bin');
+        expect(sh, isNot(contains(' -i')), reason: '$bin');
+      }
+      final ok = webUnitConfigGateShell([
+        const WebUnitGate(
+          unit: 'php8.3-fpm.service',
+          id: ServiceId.phpFpm,
+          binary: '/usr/sbin/php-fpm8.3',
+        ),
+      ], 'KELOLA_T');
+      expect(ok, contains('kelola_cfg'));
+      expect(ok, contains(r'"$kelola_bin" -i'));
+      expect(ok, contains('kelola_mode=p'));
+      expect(ok, isNot(contains('sudo')));
+      // Carried encoded, never raw.
+      expect(ok, isNot(contains('/usr/sbin/php-fpm8.3')));
+    });
+
+    test('the trust probe builds for PHP-FPM; a non-grantable binary exits 2', () {
+      const probe = WebConfigTrustProbe(
+        id: ServiceId.phpFpm,
+        binary: '/usr/sbin/php-fpm8.3',
+      );
+      final c = probe.command(_ubuntu());
+      expect(c, contains('kelola_cfg'));
+      expect(c, contains(r'"$kelola_bin" -i'));
+      expect(c, contains('kelola_mode=p'));
+      expect(c, isNot(contains('sudo')));
+      expect(probe.risk.name, 'read');
+      expect(probe.needsSudo, isFalse);
+      for (final bin in [
+        '/usr/local/sbin/php-fpm8.3',
+        '/usr/sbin/nginx',
+        '/usr/sbin/php-fpm-evil',
+        '',
+      ]) {
+        expect(
+          WebConfigTrustProbe(id: ServiceId.phpFpm, binary: bin)
+              .command(_ubuntu()),
+          'exit 2',
+          reason: bin,
+        );
+      }
+      // Ids without a branch of their own fail closed too.
+      expect(
+        const WebConfigTrustProbe(
+          id: ServiceId.mariadb,
+          binary: '/usr/sbin/mariadbd',
+        ).command(_ubuntu()),
+        'exit 2',
+      );
+    });
+
+    test('the fixed PHP roots carry the test prefix like the others', () {
+      final sh = webUnitConfigGateShell(
+        [
+          const WebUnitGate(
+            unit: 'php8.3-fpm.service',
+            id: ServiceId.phpFpm,
+            binary: '/usr/sbin/php-fpm8.3',
+          ),
+        ],
+        'KELOLA_T',
+        const ['root'],
+        '/opt/fixture',
+      );
+      for (final r in [
+        r'"$kelola_pre/etc/php"',
+        r'"$kelola_pre/etc/php-fpm.d"',
+        r'"$kelola_pre/etc/php.d"',
+        r'"$kelola_pre"/etc/php[0-9]*',
+        r'"$kelola_pre/usr/lib/php"',
+        r'"$kelola_pre/usr/lib64/php"',
+        r'"$kelola_pre"/usr/lib/php[0-9]*',
+        r'"$kelola_pre/etc/php-fpm.conf"',
+        r'"$kelola_pre/etc/php.ini"',
+      ]) {
+        expect(sh, contains(r), reason: r);
+      }
     });
   });
 
@@ -3434,6 +4231,474 @@ cp "\$src" "\$dst"''');
     expect(hint.body, isNot(contains('Grant read access')));
     expect(hint.body, contains('rc-service'));
     expect(hint.snippet, isNot(contains('NOPASSWD: <nginx>')));
+  });
+
+  group('M53 lens lines: PHP-FPM, databases, Apache modules', () {
+    const classic = ClassicSudo(1, 9, 15);
+    const fpmBins = {'php-fpm8.3': '/usr/sbin/php-fpm8.3'};
+    final psqlCmd = [
+      for (final a in dbClientCalls(DbEngine.postgres, '/usr/bin/psql', sudo: true))
+        sudoersEscapeArgs(a),
+    ];
+
+    test('PHP-FPM: the paired binary -t and the error log tail', () {
+      final g = WebSudoersGrant.tryCreate(
+        user: 'hendr',
+        id: ServiceId.phpFpm,
+        unit: 'php8.3-fpm.service',
+        binaries: const {
+          'php-fpm8.3': '/usr/sbin/php-fpm8.3',
+          'php-fpm7.4': '/usr/sbin/php-fpm7.4',
+        },
+        toolPaths: _tools,
+        errorLog: '/var/log/php8.3-fpm.log',
+      )!;
+      expect(g.lines, [
+        '$_prefix/usr/sbin/php-fpm8.3 -t',
+        '$_prefix/usr/bin/tail -n 200 /var/log/php8.3-fpm.log',
+      ]);
+      // Both gated by the PHP-FPM config check; the log also by its walk,
+      // since its path comes from the FPM main config.
+      expect(g.lineKinds, [
+        WebGrantLineKind.configTest,
+        WebGrantLineKind.configPath,
+      ]);
+      expect(g.linePaths, [null, '/var/log/php8.3-fpm.log']);
+      expect(g.configTestBinary, '/usr/sbin/php-fpm8.3');
+      // A unit naming a version with no binary of that version: nothing is
+      // guessed, so no line at all.
+      expect(
+        WebSudoersGrant.tryCreate(
+          user: 'hendr',
+          id: ServiceId.phpFpm,
+          unit: 'php8.2-fpm.service',
+          binaries: fpmBins,
+          toolPaths: _tools,
+          errorLog: '/var/log/php8.2-fpm.log',
+        ),
+        isNull,
+      );
+      // Outside a system directory, or not an FPM binary name: nothing.
+      for (final bins in [
+        {'php-fpm8.3': '/usr/local/sbin/php-fpm8.3'},
+        {'php-fpm8.3': '/opt/php/sbin/php-fpm8.3'},
+        {'php8.3': '/usr/bin/php8.3'},
+      ]) {
+        expect(
+          webGrantLines(
+            user: 'hendr',
+            id: ServiceId.phpFpm,
+            unit: 'php8.3-fpm.service',
+            binaries: bins,
+            toolPaths: _tools,
+            errorLog: '/var/log/php8.3-fpm.log',
+          ),
+          isEmpty,
+          reason: '$bins',
+        );
+      }
+    });
+
+    test('PHP-FPM: a failing config gate drops both -t and the tail line', () {
+      final g = WebSudoersGrant.tryCreate(
+        user: 'hendr',
+        id: ServiceId.phpFpm,
+        unit: 'php8.3-fpm.service',
+        binaries: fpmBins,
+        toolPaths: _tools,
+        errorLog: '/var/log/php8.3-fpm.log',
+      )!;
+      final script = buildWebGrantScript(g);
+      String merge(String v) =>
+          'grep -qxF -- "\$$v" "\$TMP" || '
+          "printf '%s\\n' \"\$$v\" >> \"\$TMP\"";
+      expect(script, contains('if [ "\$KELOLA_CFG" = 1 ]; then ${merge('LINE')}; fi'));
+      expect(
+        script,
+        contains(
+          'if [ "\$KELOLA_CFG" = 1 ] && [ "\$KELOLA_P0" = 1 ]; then '
+          '${merge('LINE1')}; fi',
+        ),
+      );
+      // Nothing left without the gate: stop before sudo.
+      expect(
+        script,
+        contains(
+          '{ [ "\$KELOLA_CFG" = 1 ] && [ "\$KELOLA_P0" = 1 ]; } || '
+          '[ "\$KELOLA_CFG" = 1 ] || exit 6',
+        ),
+      );
+      // The PHP-FPM branch of the config check runs.
+      expect(script, contains('kelola_strict=1'));
+    });
+
+    test('MariaDB / MySQL: no line and no grant, whatever the client', () {
+      for (final (id, bins) in [
+        (ServiceId.mariadb, const {'mariadb': '/usr/bin/mariadb'}),
+        // RF1: a MariaDB host that ships only `mysql`.
+        (ServiceId.mariadb, const {'mysql': '/usr/bin/mysql'}),
+        (
+          ServiceId.mariadb,
+          const {'mariadb': '/usr/bin/mariadb', 'mysql': '/usr/bin/mysql'},
+        ),
+        (ServiceId.mysql, const {'mysql': '/usr/bin/mysql'}),
+      ]) {
+        expect(
+          webGrantLines(user: 'hendr', id: id, binaries: bins, flavor: classic),
+          isEmpty,
+          reason: '$id $bins',
+        );
+        expect(
+          WebSudoersGrant.tryCreate(
+            user: 'hendr',
+            id: id,
+            binaries: bins,
+            flavor: classic,
+          ),
+          isNull,
+          reason: '$id $bins',
+        );
+      }
+      // The probe still prefers `mariadb` for its plain leg.
+      expect(
+        dbLensClient(ServiceId.mariadb, const {
+          'mariadb': '/usr/bin/mariadb',
+          'mysql': '/usr/bin/mysql',
+        }),
+        '/usr/bin/mariadb',
+      );
+    });
+
+    test('E2: the grant audit title names the service', () {
+      final cases = <(ServiceId, Map<String, String>, String)>[
+        (ServiceId.nginx, const {'nginx': '/usr/sbin/nginx'}, 'nginx'),
+        (ServiceId.apache, const {'apachectl': '/usr/sbin/apachectl'}, 'Apache'),
+        (
+          ServiceId.phpFpm,
+          const {'php-fpm8.3': '/usr/sbin/php-fpm8.3'},
+          'PHP-FPM',
+        ),
+        (ServiceId.postgres, const {'psql': '/usr/bin/psql'}, 'PostgreSQL'),
+      ];
+      for (final (id, bins, label) in cases) {
+        final g = WebSudoersGrant.tryCreate(
+          user: 'hendr',
+          id: id,
+          binaries: bins,
+          unit: id == ServiceId.phpFpm ? 'php8.3-fpm.service' : null,
+          flavor: classic,
+        )!;
+        expect(
+          WebSudoersGrantProbe(g).auditTitle,
+          'Allowed $label lens reads without a password',
+          reason: '$id',
+        );
+      }
+    });
+
+    test('PostgreSQL: one exact line per call, run as postgres', () {
+      final lines = webGrantLines(
+        user: 'hendr',
+        id: ServiceId.postgres,
+        binaries: const {'psql': '/usr/bin/psql', 'postgres': '/usr/lib/x'},
+        flavor: classic,
+      );
+      expect(lines, [
+        for (final c in psqlCmd) 'hendr ALL=(postgres) NOPASSWD: $c',
+      ]);
+      expect(lines, hasLength(postgresLensCalls.length));
+      for (final l in lines) {
+        expect(l, isNot(contains('(root)')));
+        expect(
+          l,
+          startsWith(
+            r'hendr ALL=(postgres) NOPASSWD: /usr/bin/psql -X -A -t -q '
+            r'-P pager\=off -d ',
+          ),
+        );
+      }
+    });
+
+    test('no database line on sudo-rs, unknown sudo or no flavor', () {
+      for (final f in <SudoFlavor?>[
+        const SudoRs('0.2.13'),
+        const UnknownSudo(),
+        null,
+      ]) {
+        for (final (id, bins) in [
+          (ServiceId.mariadb, const {'mariadb': '/usr/bin/mariadb'}),
+          (ServiceId.mysql, const {'mysql': '/usr/bin/mysql'}),
+          (ServiceId.postgres, const {'psql': '/usr/bin/psql'}),
+        ]) {
+          expect(
+            webGrantLines(user: 'hendr', id: id, binaries: bins, flavor: f),
+            isEmpty,
+            reason: '$f ${id.name}',
+          );
+        }
+      }
+    });
+
+    test('one database line over sudoersArgsMax drops all of that engine', () {
+      final calls = [
+        ['/usr/bin/psql', '-c', 'SELECT 1'],
+        ['/usr/bin/psql', '-c', 'SELECT ${'x' * 40}'],
+        ['/usr/bin/psql', '-c', "SELECT 'a,b:c=d'"],
+      ];
+      String args(List<String> a) => sudoersEscapeArgs(a.sublist(1));
+      // Escapes count: the third call's text is 3 bytes longer escaped.
+      expect(args(calls[2]).length, "-c SELECT 'a,b:c=d'".length + 3);
+      expect(webDbGrantCommands(calls), [
+        for (final a in calls) sudoersEscapeArgs(a),
+      ]);
+      // All or nothing: one call over the cap, no line for any call.
+      expect(webDbGrantCommands(calls, max: args(calls[1]).length), [
+        for (final a in calls) sudoersEscapeArgs(a),
+      ]);
+      expect(
+        webDbGrantCommands(calls, max: args(calls[1]).length - 1),
+        isEmpty,
+      );
+      expect(webDbGrantCommands(calls, max: 5), isEmpty);
+      expect(
+        webGrantLines(
+          user: 'hendr',
+          id: ServiceId.postgres,
+          binaries: const {'psql': '/usr/bin/psql'},
+          flavor: classic,
+        ),
+        hasLength(postgresLensCalls.length),
+      );
+      // An argv sudoers cannot hold exactly: no line for any call.
+      expect(
+        webDbGrantCommands([
+          calls[0],
+          ['/usr/bin/psql', '-c', 'SELECT * FROM t'],
+        ]),
+        isEmpty,
+      );
+      // The real calls all fit.
+      for (final e in DbEngine.values) {
+        final real = dbClientCalls(e, '/usr/bin/psql', sudo: true);
+        expect(webDbGrantCommands(real), hasLength(real.length));
+      }
+      expect(sudoersArgsMax, 900);
+    });
+
+    test('a client outside a system directory gets no line', () {
+      for (final (id, name) in [
+        (ServiceId.mariadb, 'mariadb'),
+        (ServiceId.mysql, 'mysql'),
+        (ServiceId.postgres, 'psql'),
+      ]) {
+        for (final dir in [
+          '/usr/local/bin',
+          '/usr/local/mysql/bin',
+          '/opt/pg/bin',
+          '/home/hendr/bin',
+        ]) {
+          expect(
+            webGrantLines(
+              user: 'hendr',
+              id: id,
+              binaries: {name: '$dir/$name'},
+              flavor: classic,
+            ),
+            isEmpty,
+            reason: '$dir/$name',
+          );
+        }
+      }
+      // The probe's client is the first safe one; when it may not be
+      // granted, no other stands in for it.
+      expect(
+        webGrantLines(
+          user: 'hendr',
+          id: ServiceId.mariadb,
+          binaries: const {
+            'mariadb': '/usr/local/bin/mariadb',
+            'mysql': '/usr/bin/mysql',
+          },
+          flavor: classic,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a database line is walked only as a binary, never as a path, '
+        'and needs no config check', () {
+      final g = WebSudoersGrant.tryCreate(
+        user: 'hendr',
+        id: ServiceId.postgres,
+        binaries: const {'psql': '/usr/bin/psql'},
+        flavor: classic,
+      )!;
+      final script = buildWebGrantScript(g);
+      final b64 = base64Encode(utf8.encode('/usr/bin/psql'));
+      expect(script, contains("kelola_trust \"\$(printf '%s' '$b64' | base64 -d)\""));
+      expect(script, isNot(contains('KELOLA_P0')));
+      expect(script, isNot(contains('KELOLA_CFG')));
+      expect(script, isNot(contains('kelola_cfg')));
+      expect(script, isNot(contains('exit 6')));
+      // One walk of the client for all its lines.
+      expect('kelola_trust "'.allMatches(script), hasLength(1));
+      expect(g.lines, hasLength(postgresLensCalls.length));
+      for (final (i, l) in g.lines.indexed) {
+        final v = i == 0 ? 'LINE' : 'LINE$i';
+        // Always merged and confirmed once the binary passed.
+        expect(
+          script,
+          contains(
+            '\ngrep -qxF -- "\$$v" "\$TMP" || '
+            "printf '%s\\n' \"\$$v\" >> \"\$TMP\"\n",
+          ),
+          reason: v,
+        );
+        expect(
+          script,
+          contains(
+            "\nprintf '%s\\n' \"\$SUDO_PASS\" | sudo -S -p '' grep -qxF -- "
+            '"\$$v" \'$kelolaWebSudoersPath\'\n',
+          ),
+          reason: v,
+        );
+        // Carried encoded.
+        expect(script, contains(base64Encode(utf8.encode(l))));
+      }
+    });
+
+    test('Apache gains -M, gated like its config test', () {
+      final g = WebSudoersGrant.tryCreate(
+        user: 'hendr',
+        id: ServiceId.apache,
+        binaries: const {'apache2ctl': '/usr/sbin/apache2ctl'},
+      )!;
+      expect(g.lines, [
+        '$_prefix/usr/sbin/apache2ctl -t',
+        '$_prefix/usr/sbin/apache2ctl -S',
+        '$_prefix/usr/sbin/apache2ctl -M',
+      ]);
+      expect(g.linePaths, [null, null, null]);
+      expect(g.lineKinds, everyElement(WebGrantLineKind.configTest));
+      final script = buildWebGrantScript(g);
+      expect(
+        script,
+        contains(
+          'if [ "\$KELOLA_CFG" = 1 ]; then grep -qxF -- "\$LINE2" "\$TMP"',
+        ),
+      );
+    });
+
+    test('listed config test lines include -M and PHP-FPM -t', () {
+      const listed = [
+        '/usr/sbin/apachectl -t',
+        '/usr/sbin/apachectl -M',
+        '/usr/sbin/apachectl -X',
+        '/usr/sbin/php-fpm8.3 -t',
+        '/usr/sbin/php-fpm8.3 -tt',
+        '/usr/local/sbin/php-fpm -t',
+        '/usr/sbin/php8.3 -t',
+      ];
+      expect(webListedConfigTestLines(listed: listed, id: ServiceId.apache), [
+        '/usr/sbin/apachectl -t',
+        '/usr/sbin/apachectl -M',
+      ]);
+      expect(webListedConfigTestLines(listed: listed, id: ServiceId.phpFpm), [
+        '/usr/sbin/php-fpm8.3 -t',
+      ]);
+      expect(
+        webListedConfigTestLines(listed: listed, id: ServiceId.nginx),
+        isEmpty,
+      );
+    });
+
+    test('the lens sudo hint names the new lens lines', () {
+      String snippet(String service) => kelolaSudoHint(
+        user: 'hendr',
+        context: SudoHintContext.webServices(service: service),
+      ).snippet;
+      expect(snippet('apache'), contains('NOPASSWD: <apachectl> -M'));
+      final fpm = kelolaSudoHint(
+        user: 'hendr',
+        context: SudoHintContext.webServices(service: 'php-fpm'),
+      );
+      expect(fpm.body, contains('PHP-FPM'));
+      expect(fpm.snippet, contains('hendr ALL=(root) NOPASSWD: <php-fpm> -t'));
+      expect(
+        fpm.snippet,
+        contains('hendr ALL=(root) NOPASSWD: <tail> -n 200 <error log>'),
+      );
+      for (final (service, label, runas) in [
+        // MariaDB and Oracle MySQL have no line (see sudo_hint_test).
+        ('postgres', 'PostgreSQL', 'postgres'),
+      ]) {
+        final h = kelolaSudoHint(
+          user: 'hendr',
+          context: SudoHintContext.webServices(service: service),
+        );
+        expect(h.body, contains(label), reason: service);
+        expect(h.body, contains(kelolaWebSudoersPath), reason: service);
+        expect(h.snippet, contains('hendr ALL=($runas) NOPASSWD: <'),
+            reason: service);
+        // Classic sudo only (Decision 2).
+        expect(h.body, contains('sudo-rs'), reason: service);
+        // An example, never a rule someone could paste: no wildcard.
+        expect(h.snippet, isNot(contains('*')), reason: service);
+      }
+    });
+
+    test('visudo -c -f accepts a kelola-web file with every lens line', () async {
+      final lines = [
+        ...webGrantLines(
+          user: 'hendr',
+          id: ServiceId.nginx,
+          binaries: _nginxBins,
+          toolPaths: _tools,
+          certPaths: const ['/etc/ssl/certs/a.pem'],
+          errorLog: '/var/log/nginx/error.log',
+          accessLog: '/var/log/nginx/access.log',
+        ),
+        ...webGrantLines(
+          user: 'hendr',
+          id: ServiceId.apache,
+          binaries: const {'apache2ctl': '/usr/sbin/apache2ctl'},
+        ),
+        ...webGrantLines(
+          user: 'hendr',
+          id: ServiceId.phpFpm,
+          unit: 'php8.3-fpm.service',
+          binaries: fpmBins,
+          toolPaths: _tools,
+          errorLog: '/var/log/php8.3-fpm.log',
+        ),
+        for (final (id, bins) in [
+          (ServiceId.mariadb, const {'mariadb': '/usr/bin/mariadb'}),
+          (ServiceId.mysql, const {'mysql': '/usr/bin/mysql'}),
+          (ServiceId.postgres, const {'psql': '/usr/bin/psql'}),
+        ])
+          ...webGrantLines(
+            user: 'hendr',
+            id: id,
+            binaries: bins,
+            flavor: classic,
+          ),
+      ];
+      expect(
+        lines,
+        // MariaDB and Oracle MySQL add no line.
+        hasLength(5 + 3 + 2 + postgresLensCalls.length),
+      );
+      final dir = await Directory.systemTemp.createTemp('kelola_visudo');
+      addTearDown(() => dir.delete(recursive: true));
+      final f = File('${dir.path}/kelola-web')
+        ..writeAsStringSync(
+          '# Kelola: lens read rules, one command per line. Safe to edit.\n'
+          '${lines.join('\n')}\n',
+        );
+      final r = await Process.run('visudo', ['-c', '-f', f.path]);
+      expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    }, skip: Platform.isWindows ||
+        Process.runSync('sh', ['-c', 'command -v visudo']).exitCode != 0);
   });
 }
 

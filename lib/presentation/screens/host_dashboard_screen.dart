@@ -22,7 +22,9 @@ import 'package:kelola/domain/probes/k8s_reader_probes.dart';
 import 'package:kelola/domain/probes/dashboard_probe.dart';
 import 'package:kelola/domain/probes/host_facts_probe.dart';
 import 'package:kelola/domain/probes/service_detect_probe.dart';
+import 'package:kelola/domain/services/service_catalog.dart';
 import 'package:kelola/domain/services/service_detection.dart';
+import 'package:kelola/domain/services/stack_label.dart';
 import 'package:kelola/domain/widget/publish_home_widget.dart';
 import 'package:kelola/presentation/destructive_auth.dart';
 import 'package:kelola/presentation/host_session.dart';
@@ -47,6 +49,8 @@ import 'package:kelola/presentation/screens/terminal_sheet.dart';
 import 'package:kelola/presentation/screens/snippets_screen.dart';
 import 'package:kelola/presentation/screens/tunnels_screen.dart';
 import 'package:kelola/presentation/screens/units_screen.dart';
+import 'package:kelola/presentation/screens/db_lens_screen.dart';
+import 'package:kelola/presentation/screens/php_fpm_lens_screen.dart';
 import 'package:kelola/presentation/screens/web_lens_screen.dart';
 import 'package:kelola/presentation/services/stack_section.dart';
 import 'package:kelola/presentation/screens/kubernetes_home_screen.dart';
@@ -189,6 +193,9 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
 
   /// M52 §3: last service detection (cache first, then a fresh read).
   ServiceDetection? _stack;
+
+  /// M53: the cached mod_php fact beside the detection; null until read.
+  bool? _apacheModPhp;
 
   /// Detection failure; set only by pull-to-refresh.
   String? _stackError;
@@ -641,10 +648,26 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
               ),
             StackSection(
               detection: _stack,
+              label: _stack == null
+                  ? null
+                  : stackLabelFor(_stack!, apacheModPhp: _apacheModPhp),
               now: DateTime.now(),
-              onOpen: (service) => _open(
-                (id) => WebLensScreen(hostId: id, service: service),
-              ),
+              // Container databases and PHP-FPM have no lens yet
+              // (Decision 6); their tiles open the no-lens sheet.
+              onOpen: (service) {
+                final family = descriptorFor(service.id).family;
+                if (family == ServiceFamily.web) {
+                  _open((id) => WebLensScreen(hostId: id, service: service));
+                } else if (family == ServiceFamily.database &&
+                    !service.inContainer) {
+                  _open((id) => DbLensScreen(hostId: id, service: service));
+                } else if (family == ServiceFamily.runtime &&
+                    !service.inContainer) {
+                  _open(
+                    (id) => PhpFpmLensScreen(hostId: id, service: service),
+                  );
+                }
+              },
               onOpenContainers: () =>
                   _open((id) => ContainersScreen(hostId: id)),
             ),
@@ -998,6 +1021,8 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
     }
     await _reloadPendingUpdates();
     unawaited(_reloadClusterKind());
+    // The Apache lens writes the mod_php memo after a host read.
+    unawaited(_reloadApacheModPhp());
   }
 
   /// Cached read only, never SSH. Picks up what the Kubernetes home just
@@ -1024,17 +1049,41 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
     }
   }
 
+  /// Cached mod_php fact, never SSH. Any store failure reads as unknown.
+  Future<bool?> _readApacheModPhp() async {
+    try {
+      final store = await ref.read(serviceLensStoreProvider.future);
+      return (await store.readMemo(widget.hostId))?.apacheModPhp;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _loadStackCache() async {
     final cached = await _readStackCache();
-    if (cached == null || !mounted) {
+    final modPhp = await _readApacheModPhp();
+    if (!mounted) {
       return;
     }
     final shown = _stack;
-    // Never let an older cached read replace a newer one on screen.
-    if (shown != null && !cached.readAt.isAfter(shown.readAt)) {
+    // Never let an older cached read replace a newer one on screen; the
+    // memo still applies to whatever is shown.
+    final take =
+        cached != null && (shown == null || cached.readAt.isAfter(shown.readAt));
+    setState(() {
+      _apacheModPhp = modPhp;
+      if (take) _stack = cached;
+    });
+  }
+
+  /// M53: the mod_php memo again (a lens may have written it since), never
+  /// SSH. Called after a fresh detection and on return from a lens.
+  Future<void> _reloadApacheModPhp() async {
+    final modPhp = await _readApacheModPhp();
+    if (!mounted || modPhp == _apacheModPhp) {
       return;
     }
-    setState(() => _stack = cached);
+    setState(() => _apacheModPhp = modPhp);
   }
 
   /// M52 §2a: runs [ServiceDetectProbe] when [force] or when the cached
@@ -1077,6 +1126,7 @@ class _HostDashboardScreenState extends ConsumerState<HostDashboardScreen> {
       } catch (_) {
         // Cache only.
       }
+      await _reloadApacheModPhp();
     } catch (e) {
       if (force && mounted) {
         setState(

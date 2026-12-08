@@ -326,6 +326,106 @@ void main() {
     });
   });
 
+  group('PHP-FPM (M53 Task 10)', () {
+    const fpm = ConfigTestedReloadProbe(
+      id: ServiceId.phpFpm,
+      unit: 'php8.3-fpm.service',
+      testBin: '/usr/sbin/php-fpm8.3',
+    );
+
+    test('audit title and risk', () {
+      expect(fpm.auditTitle, 'Reloaded PHP-FPM (config tested)');
+      expect(fpm.risk, RiskLevel.mutate);
+      expect(fpm.needsSudo, isTrue);
+    });
+
+    test('RF4: tests the paired binary before systemctl reload; exit 3 on '
+        'test failure', () {
+      final cmd = fpm.command(ubuntu);
+      final test = cmd.indexOf("sudo -n '/usr/sbin/php-fpm8.3' -t");
+      final guard = cmd.indexOf(r'[ "$rc" = 0 ] || exit 3');
+      final reload =
+          cmd.indexOf("sudo -n systemctl reload 'php8.3-fpm.service'");
+      expect(test, greaterThanOrEqualTo(0));
+      expect(guard, greaterThan(test));
+      expect(reload, greaterThan(guard));
+      expect(cmd, isNot(contains('php-fpm7.4')));
+      expect(cmd, isNot(contains('@refused')));
+    });
+
+    test('OpenRC: rc-service reload after the test', () {
+      const p = ConfigTestedReloadProbe(
+        id: ServiceId.phpFpm,
+        unit: 'php-fpm83',
+        testBin: '/usr/sbin/php-fpm83',
+      );
+      final cmd = p.command(alpine);
+      expect(cmd, contains("sudo -n '/usr/sbin/php-fpm83' -t"));
+      expect(cmd, contains("sudo -n rc-service 'php-fpm83' reload"));
+      expect(
+        cmd.indexOf(r'[ "$rc" = 0 ] || exit 3'),
+        lessThan(cmd.indexOf("rc-service 'php-fpm83' reload")),
+      );
+    });
+
+    test('D1: the binary must match the unit version and be grantable', () {
+      bool safe(String unit, String bin) => isSafeReloadTarget(
+        id: ServiceId.phpFpm,
+        unit: unit,
+        testBin: bin,
+      );
+      expect(safe('php8.3-fpm.service', '/usr/sbin/php-fpm7.4'), isFalse);
+      expect(safe('php8.3-fpm.service', '/usr/sbin/php-fpm8.3'), isTrue);
+      expect(safe('php8.3-fpm.service', '/usr/local/sbin/php-fpm8.3'), isFalse);
+      expect(safe('php8.3-fpm.service', '/usr/sbin/php-fpm'), isFalse);
+      expect(safe('php-fpm.service', '/usr/sbin/php-fpm'), isTrue);
+      expect(safe('php-fpm', '/usr/sbin/php-fpm'), isTrue);
+      expect(safe('php-fpm.service', '/usr/sbin/php-fpm8.3'), isFalse);
+      expect(safe('php-fpm83', '/usr/sbin/php-fpm83'), isTrue);
+      expect(safe('php-fpm83', '/usr/sbin/php-fpm8.2'), isFalse);
+      expect(safe('nginx.service', '/usr/sbin/php-fpm'), isFalse);
+      // nginx and Apache unchanged.
+      expect(
+        isSafeReloadTarget(
+          id: ServiceId.nginx,
+          unit: 'nginx.service',
+          testBin: '/usr/local/sbin/nginx',
+        ),
+        isTrue,
+      );
+      const bad = ConfigTestedReloadProbe(
+        id: ServiceId.phpFpm,
+        unit: 'php8.3-fpm.service',
+        testBin: '/usr/sbin/php-fpm7.4',
+      );
+      final cmd = bad.command(ubuntu);
+      expect(cmd, contains('@refused=unsafe'));
+      expect(cmd, isNot(contains('sudo')));
+    });
+
+    test('a refused config test gives the PHP-FPM web-services hint', () {
+      const out = '@init=systemd\n---TEST---\n@rc=nosudo\n';
+      expect(
+        () => fpm.parse(out, '', 4),
+        throwsA(sudoHint(SudoHintKind.webServices, target: 'php-fpm')),
+      );
+      expect(
+        () => fpm.parse(
+          '@init=systemd\n---TEST---\n@rc=0\n---RELOAD---\n@rc=nosudo\n',
+          '',
+          1,
+        ),
+        throwsA(
+          sudoHint(
+            SudoHintKind.systemd,
+            unit: 'php8.3-fpm.service',
+            verb: 'reload',
+          ),
+        ),
+      );
+    });
+  });
+
   group('executed under sh with stub sudo', () {
     late Directory dir;
     late File log;

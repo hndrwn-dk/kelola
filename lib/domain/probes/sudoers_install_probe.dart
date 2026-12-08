@@ -89,7 +89,14 @@ class WebSudoersGrantProbe extends Probe<WebGrantResult> {
 
   final WebSudoersGrant grant;
 
-  String get _label => grant.id == ServiceId.apache ? 'Apache' : 'nginx';
+  String get _label => switch (grant.id) {
+    ServiceId.nginx => 'nginx',
+    ServiceId.apache => 'Apache',
+    ServiceId.phpFpm => 'PHP-FPM',
+    ServiceId.mariadb => 'MariaDB',
+    ServiceId.mysql => 'MySQL',
+    ServiceId.postgres => 'PostgreSQL',
+  };
 
   @override
   String get auditTitle => 'Allowed $_label lens reads without a password';
@@ -105,7 +112,7 @@ class WebSudoersGrantProbe extends Probe<WebGrantResult> {
   WebGrantResult parse(String stdout, String stderr, int exitCode) {
     final untrusted = webGrantUntrustedBinary(stdout);
     if (untrusted != null) {
-      throw KelolaException(webGrantUntrustedCopy(untrusted));
+      throw WebGrantUntrustedException(untrusted);
     }
     final skipped = webGrantSkippedPaths(stdout);
     final config = webGrantConfigRefusal(stdout);

@@ -4,7 +4,9 @@ import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
 import 'package:kelola/domain/services/apache_vhosts_parser.dart';
 import 'package:kelola/domain/services/container_services.dart';
+import 'package:kelola/domain/services/php_fpm.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
+import 'package:kelola/domain/services/service_detection.dart';
 import 'package:kelola/domain/services/web_lens.dart';
 import 'package:kelola/domain/services/web_lens_parser.dart';
 import 'package:kelola/domain/sudo/kelola_sudoers_spec.dart';
@@ -17,9 +19,20 @@ const _apacheCtls = ['apachectl', 'apache2ctl', 'httpd'];
 final _safeBin = RegExp(r'^/[A-Za-z0-9._/+-]+$');
 
 /// Binary names whose `-t` tests the config of [id] (nginx / Apache ctl), in
-/// preference order.
-List<String> webConfigTestBinaryNames(ServiceId id) =>
-    id == ServiceId.apache ? _apacheCtls : const ['nginx'];
+/// preference order. Empty for PHP-FPM, whose binary is the one paired with
+/// its unit ([configTestBinaryFor]), and for every other id.
+List<String> webConfigTestBinaryNames(ServiceId id) => switch (id) {
+  ServiceId.apache => _apacheCtls,
+  ServiceId.nginx => const ['nginx'],
+  _ => const [],
+};
+
+/// The binary whose `-t` tests [s]'s config: for nginx and Apache the first
+/// safe one of [webConfigTestBinaryNames] ([safeWebBinary]); for PHP-FPM the
+/// one paired with its unit ([phpFpmBinaryFor]). Null when unknown.
+String? configTestBinaryFor(DetectedService s) => s.id == ServiceId.phpFpm
+    ? phpFpmBinaryFor(s)
+    : safeWebBinary(s.binaries, webConfigTestBinaryNames(s.id));
 
 /// Whether host-reported [path] is a safe absolute path that really names
 /// binary [name] (last segment), so it may be single-quoted into a command.
@@ -44,6 +57,30 @@ String? safeWebUnit(String? unit) {
   if (unit == null || unit.isEmpty || unit.length > 256) return null;
   return isSudoersSafeUnitName(unit) ? unit : null;
 }
+
+/// M53: the `---ACTIVE---` lines for [unit] (detected, untrusted): only a
+/// [safeWebUnit], single-quoted; nothing for an unsafe unit or an init
+/// system without a status command. Host output gets the `|` prefix.
+List<String> webActiveStateLines(String? unit, HostFacts facts) {
+  final u = safeWebUnit(unit);
+  if (u == null) return const [];
+  switch (facts.init) {
+    case InitSystem.systemd:
+      return [
+        "systemctl is-active ${shellSingleQuote(u)} 2>/dev/null | sed 's/^/|/'",
+      ];
+    case InitSystem.openrc:
+      return ["rc-service ${shellSingleQuote(u)} status 2>&1 | sed 's/^/|/'"];
+    case InitSystem.sysvinit:
+    case InitSystem.unknown:
+      return const [];
+  }
+}
+
+/// Shell: owner, group and mode of the log in shell variable [v], as one
+/// `@stat=` line, only when its directory can be traversed; plain, never
+/// through sudo or `try`. See `WebLensProbe` (fix 2).
+String webLogStatLine(String v) => WebLensProbe._logStatLine(v);
 
 /// Shell, first line of every lens script: Debian's default PATH for a
 /// non-root login has no sbin directory, where nginx, apache2 and apachectl
@@ -117,7 +154,7 @@ String containerWebScript(ServiceId id, String flag) {
 ///
 /// Privileged reads run plain first, then the same argv under `sudo -n`, so the
 /// exact-argv lines in `/etc/sudoers.d/kelola-web` (§7b) match:
-/// `<bin> -t`, `<nginx> -T` / `<ctl> -S`,
+/// `<bin> -t`, `<nginx> -T` / `<ctl> -S`, `<ctl> -M` (M53, Apache host only),
 /// `<openssl> x509 -noout -enddate -subject -ext subjectAltName -in <path>`,
 /// `<tail> -n 60 <error log>`, `<tail> -n 2000 <access log>`.
 ///
@@ -130,7 +167,9 @@ class WebLensProbe extends Probe<WebLens> {
     this.container,
   });
 
-  /// [ServiceId.nginx] or [ServiceId.apache]; anything else reads as nginx.
+  /// [ServiceId.nginx] or [ServiceId.apache]. Any other id is refused: the
+  /// command runs nothing (`@refused=unsupported`) and every section reads
+  /// as an error.
   final ServiceId id;
 
   /// M52c: the Docker container that runs the service, as detected. Used
@@ -173,26 +212,14 @@ class WebLensProbe extends Probe<WebLens> {
   /// binary; else the bare catalog name (a constant).
   String _bin(List<String> names) => safeWebBinary(binaries, names) ?? names.first;
 
-  String? get _safeUnit => safeWebUnit(unit);
-
-  List<String> _activeLines(HostFacts facts) {
-    final u = _safeUnit;
-    if (u == null) return const [];
-    switch (facts.init) {
-      case InitSystem.systemd:
-        return [
-          "systemctl is-active ${shellSingleQuote(u)} 2>/dev/null | sed 's/^/|/'",
-        ];
-      case InitSystem.openrc:
-        return ["rc-service ${shellSingleQuote(u)} status 2>&1 | sed 's/^/|/'"];
-      case InitSystem.sysvinit:
-      case InitSystem.unknown:
-        return const [];
-    }
-  }
+  List<String> _activeLines(HostFacts facts) =>
+      webActiveStateLines(unit, facts);
 
   @override
   String command(HostFacts facts) {
+    if (id != ServiceId.nginx && id != ServiceId.apache) {
+      return 'echo @refused=unsupported\nexit 2';
+    }
     if (container != null) return _containerCommand();
     final bin = _bin(webConfigTestBinaryNames(id));
     final logs = _apache
@@ -302,6 +329,15 @@ class WebLensProbe extends Probe<WebLens> {
       r'if o=$(try "$T" -n 2000 "$a" </dev/null); then echo @read=ok;',
       r'''  [ -z "$o" ] || out "$(printf '%s\n' "$o" | awk '{print $9}' | sort | uniq -c)"''',
       r'else echo @read=fail; fi',
+      // M53: whether Apache loads mod_php, for the LAMP label. Same argv
+      // as the `<ctl> -M` line in kelola-web; only lines naming php are
+      // kept.
+      if (_apache) ...[
+        'echo ---MODULES---',
+        r'if o=$(try "$B" -M </dev/null); then echo @read=ok;',
+        r'''  out "$(printf '%s\n' "$o" | grep -i php | head -n 20)"''',
+        r'else echo @read=fail; fi',
+      ],
       'true',
     ].join('\n');
   }

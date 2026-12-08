@@ -725,6 +725,28 @@ void main() {
   });
 
   group('WebLensProbe command', () {
+    test('a non-web id runs nothing and reads as every section in error', () {
+      for (final id in [
+        ServiceId.phpFpm,
+        ServiceId.mariadb,
+        ServiceId.mysql,
+        ServiceId.postgres,
+      ]) {
+        for (final container in [null, 'web']) {
+          final p = WebLensProbe(
+            id: id,
+            binaries: const {'nginx': '/usr/sbin/nginx'},
+            container: container,
+          );
+          expect(p.command(ubuntu), 'echo @refused=unsupported\nexit 2',
+              reason: '$id $container');
+          final l = p.parse('@refused=unsupported\n', '', 2);
+          expect(l.sectionErrors.keys.toSet(), WebLensSection.values.toSet(),
+              reason: '$id');
+        }
+      }
+    });
+
     test(
       'marks a config test that ran through sudo -n, never a refused one',
       () {
@@ -2026,6 +2048,110 @@ exec ${(apache2.stdout as String).trim()} -d $d "\$@"
         ),
         isEmpty,
       );
+    }, skip: Platform.isWindows);
+  });
+
+  group('Apache modules (mod_php memo)', () {
+    String withModules(List<String> modules) =>
+        '${nginxOutput()}\n---MODULES---\n${modules.join('\n')}';
+
+    test('php_module in the section reads as mod_php', () {
+      final l = parseWebLens(
+        withModules([
+          '@read=ok',
+          '| php_module (shared)',
+        ]),
+        id: ServiceId.apache,
+        now: now,
+      );
+      expect(l.modPhp, isTrue);
+      expect(
+        parseWebLens(
+          withModules(['@read=ok', '| php8_module (shared)']),
+          id: ServiceId.apache,
+          now: now,
+        ).modPhp,
+        isTrue,
+      );
+    });
+
+    test('an empty section is no mod_php; a failed read or none is unknown', () {
+      expect(
+        parseWebLens(withModules(['@read=ok']), id: ServiceId.apache, now: now)
+            .modPhp,
+        isFalse,
+      );
+      // Lines that only mention php are not the module.
+      expect(
+        parseWebLens(
+          withModules(['@read=ok', '| proxy_fcgi_module (shared)', '|php']),
+          id: ServiceId.apache,
+          now: now,
+        ).modPhp,
+        isFalse,
+      );
+      expect(
+        parseWebLens(withModules(['@read=fail']), id: ServiceId.apache, now: now)
+            .modPhp,
+        isNull,
+      );
+      expect(
+        parseWebLens(nginxOutput(), id: ServiceId.apache, now: now).modPhp,
+        isNull,
+      );
+      // nginx never has the section.
+      expect(
+        parseWebLens(
+          withModules(['@read=ok', '| php_module (shared)']),
+          id: ServiceId.nginx,
+          now: now,
+        ).modPhp,
+        isNull,
+      );
+    });
+
+    test('the Apache host probe lists modules with the -M argv; nginx and '
+        'containers do not', () {
+      final cmd = const WebLensProbe(
+        id: ServiceId.apache,
+        binaries: {'apache2ctl': '/usr/sbin/apache2ctl'},
+      ).command(ubuntu);
+      expect(cmd, contains('echo ---MODULES---'));
+      expect(cmd, contains(r'try "$B" -M </dev/null'));
+      expect(
+        const WebLensProbe(
+          id: ServiceId.nginx,
+          binaries: {'nginx': '/usr/sbin/nginx'},
+        ).command(ubuntu),
+        isNot(contains('---MODULES---')),
+      );
+      expect(
+        const WebLensProbe(
+          id: ServiceId.apache,
+          binaries: {'apache2ctl': '/usr/sbin/apache2ctl'},
+          container: 'web',
+        ).command(ubuntu),
+        isNot(contains('---MODULES---')),
+      );
+    });
+
+    test('the modules section runs under sh and parses', () async {
+      final dir = await Directory.systemTemp.createTemp('kelola_mods');
+      addTearDown(() => dir.delete(recursive: true));
+      final ctl = File('${dir.path}/apache2ctl')
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'case "\$1" in -M) printf "Loaded Modules:\n core_module (static)\n'
+          ' php_module (shared)\n" ;; *) exit 0 ;; esac\n',
+        );
+      await Process.run('chmod', ['+x', ctl.path]);
+      final probe = WebLensProbe(
+        id: ServiceId.apache,
+        binaries: {'apache2ctl': ctl.path},
+      );
+      final r = await Process.run('sh', ['-c', probe.command(ubuntu)]);
+      final lens = probe.parse(r.stdout as String, '', r.exitCode);
+      expect(lens.modPhp, isTrue);
     }, skip: Platform.isWindows);
   });
 }
