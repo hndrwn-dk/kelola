@@ -13,6 +13,7 @@
   - SSH host-key verification and the known-hosts trust flow
   - Shell command strings built from user input, hostnames, paths, or server output (command injection)
   - Hardware-backed key handling (StrongBox) and any software-key fallback
+  - Device key presence (M60.1): a runtime-only check over the signer channel (`keyExists`, `keyPresence`) finds key aliases that are missing or invalidated by a biometric change; the session pool refuses key-only opens for them before dialing (including jump hosts), and `ensureKey` never silently replaces a key hosts already trust. Nothing about presence is stored. The native channel method set and the public-key-only export are pinned by an architecture test
   - LLM redaction path and AssistPreviewGate local/public endpoint classification (must not trust provider type alone)
   - Fleet mode: commands fanned out to many hosts
   - Kubernetes / OpenShift features: kubeconfig and token handling

@@ -4,6 +4,7 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:kelola/data/keystore/hardware_signer.dart';
 import 'package:kelola/data/ssh/der_ecdsa.dart';
 import 'package:kelola/data/ssh/openssh_ecdsa.dart';
+import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/ssh/openssh_user_cert.dart';
 
 /// Bridges a hardware-backed P-256 key into dartssh2 via SSHIdentity.custom.
@@ -18,6 +19,7 @@ class HardwareSshIdentity {
     required this.publicBlob,
     this.certificateBlob,
     this.comment = 'kelola',
+    this.onKeyMissing,
   });
 
   final HardwareSigner signer;
@@ -25,6 +27,9 @@ class HardwareSshIdentity {
   final Uint8List publicBlob;
   final Uint8List? certificateBlob;
   final String comment;
+
+  /// Told when the key cannot sign, before dartssh2 sees (and may wrap) it.
+  final void Function(KeyMissingFailure failure)? onKeyMissing;
 
   factory HardwareSshIdentity.fromSpki({
     required HardwareSigner signer,
@@ -50,7 +55,13 @@ class HardwareSshIdentity {
       comment: comment,
       shouldProbe: true,
       signer: (data) async {
-        final der = await signer.sign(alias, data);
+        final Uint8List der;
+        try {
+          der = await signer.sign(alias, data);
+        } on KeyMissingFailure catch (e) {
+          onKeyMissing?.call(e);
+          rethrow;
+        }
         final parsed = DerEcdsaSignature.parse(der);
         return SSHRawSignature(parsed.toSshSignature());
       },

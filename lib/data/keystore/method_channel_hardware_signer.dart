@@ -1,8 +1,25 @@
 import 'package:flutter/services.dart';
 import 'package:kelola/data/keystore/hardware_signer.dart';
+import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/facts/enums.dart';
 
-class MethodChannelHardwareSigner implements HardwareSigner {
+/// Native error codes for a key that cannot sign on this phone. Both
+/// platforms send these instead of a raw KeyStore / Secure Enclave error.
+const _missingCodes = {'key_missing', 'missing_key'};
+const _invalidatedCode = 'key_invalidated';
+
+/// The typed failure for a native key error, or null for any other error.
+KeyMissingFailure? keyFailureFromPlatform(String alias, PlatformException e) {
+  if (_missingCodes.contains(e.code)) {
+    return KeyMissingFailure(alias, KeyMissingReason.missing);
+  }
+  if (e.code == _invalidatedCode) {
+    return KeyMissingFailure(alias, KeyMissingReason.invalidated);
+  }
+  return null;
+}
+
+class MethodChannelHardwareSigner implements HardwareSigner, KeyPresenceSource {
   MethodChannelHardwareSigner({
     MethodChannel channel = const MethodChannel(
       'com.tursinalabs.kelola/hardware_signer',
@@ -37,10 +54,15 @@ class MethodChannelHardwareSigner implements HardwareSigner {
 
   @override
   Future<Uint8List> sign(String alias, Uint8List data) async {
-    final raw = await _channel.invokeMethod<List<dynamic>>('sign', {
-      'alias': alias,
-      'data': data,
-    });
+    final List<dynamic>? raw;
+    try {
+      raw = await _channel.invokeMethod<List<dynamic>>('sign', {
+        'alias': alias,
+        'data': data,
+      });
+    } on PlatformException catch (e) {
+      throw keyFailureFromPlatform(alias, e) ?? e;
+    }
     if (raw == null) {
       throw HardwareSignerException('sign returned nothing');
     }
@@ -70,6 +92,23 @@ class MethodChannelHardwareSigner implements HardwareSigner {
   Future<bool> keyExists(String alias) async {
     return await _channel.invokeMethod<bool>('keyExists', {'alias': alias}) ??
         false;
+  }
+
+  @override
+  Future<KeyPresence> keyPresence(String alias) async {
+    final String? raw;
+    try {
+      raw = await _channel.invokeMethod<String>('keyPresence', {
+        'alias': alias,
+      });
+    } on MissingPluginException {
+      return await keyExists(alias) ? KeyPresence.present : KeyPresence.missing;
+    }
+    return switch (raw) {
+      'missing' => KeyPresence.missing,
+      'invalidated' => KeyPresence.invalidated,
+      _ => KeyPresence.present,
+    };
   }
 
   @override

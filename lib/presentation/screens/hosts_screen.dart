@@ -31,6 +31,7 @@ import 'package:kelola/presentation/screens/settings_screen.dart';
 import 'package:kelola/presentation/widgets/confirm_remove_host.dart';
 import 'package:kelola/presentation/widgets/host_list_actions.dart';
 import 'package:kelola/presentation/widgets/incident_sheet.dart';
+import 'package:kelola/presentation/widgets/key_missing_sheet.dart';
 import 'package:kelola/presentation/whats_new_strings.dart';
 import 'package:kelola/providers.dart';
 
@@ -571,6 +572,8 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
       monitored: !unmonitored,
       cache: _fleetCache[host.id],
     );
+    final keyMissing =
+        ref.watch(orphanedKeysProvider).valueOrNull?[host.keyAlias];
     return Dismissible(
       key: ValueKey(host.id),
       direction: DismissDirection.horizontal,
@@ -638,6 +641,21 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
                 : () => openHostIncident(context, ref, host),
             onLongPress: () => _hostActions(host),
           ),
+          if (keyMissing != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: ModePill(
+                key: Key('key-missing-${host.id}'),
+                label: keyMissingBadgeLabel,
+                active: false,
+                onTap: () => showKeyMissingSheet(
+                  context,
+                  ref,
+                  host: host,
+                  reason: keyMissing,
+                ),
+              ),
+            ),
           if (plan.showProbeToggles)
             Align(
               alignment: Alignment.centerRight,
