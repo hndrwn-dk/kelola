@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.security.keystore.UserNotAuthenticatedException
@@ -22,8 +23,10 @@ import io.flutter.plugin.common.MethodChannel
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.security.PrivateKey
 import java.security.Signature
+import java.security.UnrecoverableKeyException
 import java.security.cert.Certificate
 import java.security.spec.ECGenParameterSpec
 
@@ -115,7 +118,18 @@ class HardwareSignerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Act
                     result.error("bad_args", "alias required", null)
                     return
                 }
-                result.success(keyStore().containsAlias(alias))
+                try {
+                    result.success(keyStore().containsAlias(alias))
+                } catch (e: Exception) {
+                    result.error("key_check_failed", e.message, null)
+                }
+            }
+            "keyPresence" -> {
+                val alias = call.argument<String>("alias") ?: run {
+                    result.error("bad_args", "alias required", null)
+                    return
+                }
+                result.success(keyPresence(alias))
             }
             "deleteKey" -> {
                 val alias = call.argument<String>("alias") ?: run {
@@ -274,7 +288,9 @@ class HardwareSignerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Act
                 next.retry()
             } catch (e: Exception) {
                 // Off the method channel, nothing else would catch this.
-                next.result.error("sign_failed", e.message, null)
+                if (!keyError(next.result, e)) {
+                    next.result.error("sign_failed", e.message, null)
+                }
             }
         }
     }
@@ -327,13 +343,70 @@ class HardwareSignerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Act
         }
     }
 
+    // M60.1: "present", "missing" or "invalidated". initSign needs no prompt:
+    // an invalidated key throws KeyPermanentlyInvalidatedException before the
+    // auth check. The Signature is dropped unused; nothing is signed.
+    private fun keyPresence(alias: String): String {
+        val privateKey = try {
+            val ks = keyStore()
+            if (!ks.containsAlias(alias)) {
+                return "missing"
+            }
+            ks.getKey(alias, null) as? PrivateKey ?: return "missing"
+        } catch (e: UnrecoverableKeyException) {
+            return "missing"
+        } catch (e: Exception) {
+            // Keystore unreachable is not proof the key is gone: never badge
+            // or block hosts on an unknown answer.
+            Log.w(TAG, "key presence: ${e.javaClass.simpleName}")
+            return "present"
+        }
+        return try {
+            Signature.getInstance("SHA256withECDSA").initSign(privateKey)
+            "present"
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            "invalidated"
+        } catch (e: Exception) {
+            // UserNotAuthenticatedException and anything else: the key exists.
+            "present"
+        }
+    }
+
+    // A key the OS cannot use any more never reaches Dart as a raw
+    // KeyStoreException / UnrecoverableKeyException.
+    private fun keyErrorCode(e: Throwable): String? = when (e) {
+        is KeyPermanentlyInvalidatedException -> "key_invalidated"
+        is UnrecoverableKeyException, is KeyStoreException -> "key_missing"
+        else -> e.cause?.let { keyErrorCode(it) }
+    }
+
+    private fun keyError(result: MethodChannel.Result, e: Throwable): Boolean {
+        val code = keyErrorCode(e) ?: return false
+        result.error(
+            code,
+            if (code == "key_invalidated") "Key invalidated by biometric change" else "Key not on this device",
+            null,
+        )
+        return true
+    }
+
     private fun sign(alias: String, data: ByteArray, result: MethodChannel.Result) {
-        val ks = keyStore()
-        val privateKey = ks.getKey(alias, null) as? PrivateKey
-            ?: run {
-                result.error("missing_key", "no private key $alias", null)
+        val privateKey = try {
+            val ks = keyStore()
+            if (!ks.containsAlias(alias)) {
+                result.error("key_missing", "Key not on this device", null)
                 return
             }
+            ks.getKey(alias, null) as? PrivateKey
+        } catch (e: Exception) {
+            if (!keyError(result, e)) {
+                result.error("sign_failed", e.message, null)
+            }
+            return
+        } ?: run {
+            result.error("key_missing", "Key not on this device", null)
+            return
+        }
         val act = activity
         if (act == null) {
             result.error("no_activity", "signing requires an activity", null)
@@ -342,6 +415,9 @@ class HardwareSignerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Act
         try {
             result.success(signWith(privateKey, data))
         } catch (e: Exception) {
+            if (keyError(result, e)) {
+                return
+            }
             if (promptResult != null) {
                 // Retried whole: the touch on that prompt may open the key.
                 waitingSigns.addLast(WaitingSign(result) { sign(alias, data, result) })
@@ -386,7 +462,9 @@ class HardwareSignerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Act
                     try {
                         result.success(signWith(privateKey, data))
                     } catch (e: Exception) {
-                        result.error("sign_failed", e.message, null)
+                        if (!keyError(result, e)) {
+                            result.error("sign_failed", e.message, null)
+                        }
                     }
                 }
 
@@ -427,7 +505,9 @@ class HardwareSignerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Act
             unlockThenSign(act, privateKey, data, result)
             return
         } catch (e: Exception) {
-            result.error("sign_failed", e.message ?: firstError.message, null)
+            if (!keyError(result, e)) {
+                result.error("sign_failed", e.message ?: firstError.message, null)
+            }
             return
         }
         if (!beginPrompt(act, result)) {
@@ -451,7 +531,9 @@ class HardwareSignerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Act
                         crypto.update(data)
                         result.success(crypto.sign())
                     } catch (e: Exception) {
-                        result.error("sign_failed", e.message, null)
+                        if (!keyError(result, e)) {
+                            result.error("sign_failed", e.message, null)
+                        }
                     }
                 }
 

@@ -1,4 +1,5 @@
 import Flutter
+import LocalAuthentication
 import Security
 import UIKit
 
@@ -34,7 +35,7 @@ public class HardwareSignerPlugin: NSObject, FlutterPlugin {
       do {
         result(try sign(alias: alias, data: data.data))
       } catch {
-        result(FlutterError(code: "sign_failed", message: error.localizedDescription, details: nil))
+        result(signError(error))
       }
     case "keyExists":
       guard let alias = args?["alias"] as? String else {
@@ -42,6 +43,15 @@ public class HardwareSignerPlugin: NSObject, FlutterPlugin {
         return
       }
       result(loadKey(alias: alias) != nil)
+    case "keyPresence":
+      guard let alias = args?["alias"] as? String else {
+        result(FlutterError(code: "bad_args", message: "alias required", details: nil))
+        return
+      }
+      // M60.1. Without signing (which would prompt) the Secure Enclave cannot
+      // say whether .biometryCurrentSet invalidated the key, so this reports
+      // present or missing; an invalidated key surfaces on its first sign.
+      result(loadKey(alias: alias) == nil ? "missing" : "present")
     case "deleteKey":
       guard let alias = args?["alias"] as? String else {
         result(FlutterError(code: "bad_args", message: "alias required", details: nil))
@@ -107,9 +117,48 @@ public class HardwareSignerPlugin: NSObject, FlutterPlugin {
     ]
   }
 
+  private static let missingKeyCode = 2
+
+  /// M60.1: a key the Secure Enclave no longer holds or can use reaches Dart
+  /// as key_missing / key_invalidated, never a raw Security error.
+  private func signError(_ error: Error) -> FlutterError {
+    let ns = error as NSError
+    if ns.domain == "kelola" && ns.code == Self.missingKeyCode {
+      return FlutterError(code: "key_missing", message: "Key not on this device", details: nil)
+    }
+    if ns.domain == NSOSStatusErrorDomain {
+      switch OSStatus(ns.code) {
+      case errSecItemNotFound, errSecInvalidKeyRef:
+        return FlutterError(code: "key_missing", message: "Key not on this device", details: nil)
+      case errSecAuthFailed where biometryStillUsable():
+        // .biometryCurrentSet keys stop working when enrolled biometrics
+        // change. A plain failed touch ends as errSecUserCanceled instead.
+        return FlutterError(
+          code: "key_invalidated",
+          message: "Key invalidated by biometric change",
+          details: nil
+        )
+      default:
+        break
+      }
+    }
+    return FlutterError(code: "sign_failed", message: error.localizedDescription, details: nil)
+  }
+
+  /// False when biometrics are locked out or not set up, so a lockout is not
+  /// mistaken for a biometric change.
+  private func biometryStillUsable() -> Bool {
+    var laError: NSError?
+    return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &laError)
+  }
+
   private func sign(alias: String, data: Data) throws -> FlutterStandardTypedData {
     guard let key = loadKey(alias: alias) else {
-      throw NSError(domain: "kelola", code: 2, userInfo: [NSLocalizedDescriptionKey: "missing key"])
+      throw NSError(
+        domain: "kelola",
+        code: Self.missingKeyCode,
+        userInfo: [NSLocalizedDescriptionKey: "missing key"]
+      )
     }
     var error: Unmanaged<CFError>?
     guard let sig = SecKeyCreateSignature(

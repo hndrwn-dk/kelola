@@ -37,6 +37,27 @@ class HostKeyMismatchException implements Exception {
   final String algorithm;
 }
 
+/// Why a key alias the DB references cannot sign on this phone (M60.1).
+enum KeyMissingReason { missing, invalidated }
+
+/// A host's key alias is not usable on this phone: the hardware key is gone
+/// (reinstall, new phone, keystore wipe) or the OS invalidated it after a
+/// biometric change. Computed at runtime and never stored.
+class KeyMissingFailure extends KelolaException {
+  KeyMissingFailure(this.alias, this.reason) : super(copyFor(reason));
+
+  static const missingCopy = 'Key not on this device';
+  static const invalidatedCopy = 'Key invalidated by biometric change';
+
+  final String alias;
+  final KeyMissingReason reason;
+
+  static String copyFor(KeyMissingReason reason) => switch (reason) {
+        KeyMissingReason.missing => missingCopy,
+        KeyMissingReason.invalidated => invalidatedCopy,
+      };
+}
+
 class SshUnavailableException extends KelolaException {
   SshUnavailableException(super.message);
 }
