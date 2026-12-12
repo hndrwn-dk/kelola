@@ -1,0 +1,4 @@
+# Shell scripts run under bash and fixtures stand in for server output:
+# keep both LF on every checkout, Windows included.
+*.sh text eol=lf
+test/fixtures/** text eol=lf
