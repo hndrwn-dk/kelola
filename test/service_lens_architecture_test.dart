@@ -46,9 +46,12 @@ final _allInits = [for (final i in InitSystem.values) _facts(i)];
 
 String _read(String path) => File(path).readAsStringSync();
 
+/// Paths use `/` on every OS, so the pins below compare the same on Windows
+/// (where `listSync` returns `\`) as on Linux.
 List<File> _dartFilesUnder(String dir) => [
   for (final e in Directory(dir).listSync(recursive: true))
-    if (e is File && e.path.endsWith('.dart')) e,
+    if (e is File && e.path.endsWith('.dart'))
+      File(e.path.replaceAll(r'\', '/')),
 ];
 
 /// Every [WebLensProbe] variant: both servers, with and without detected

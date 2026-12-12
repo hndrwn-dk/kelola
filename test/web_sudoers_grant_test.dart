@@ -1501,9 +1501,12 @@ cp "\$src" "\$dst"''');
   // these cases (say why instead of erroring).
   final meOk = RegExp(r'^[a-z_][a-z0-9_-]{0,31}$').hasMatch(me);
 
-  group('binary trust check (real files)', skip: Platform.isWindows || meOk
-      ? false
-      : '`id -un` gave "$me", which is not a plain owner name', () {
+  // Needs a POSIX filesystem (owners, modes, symlinks): Linux CI runs it.
+  group('binary trust check (real files)', skip: Platform.isWindows
+      ? 'needs a POSIX filesystem (owners, modes, symlinks)'
+      : meOk
+          ? false
+          : '`id -un` gave "$me", which is not a plain owner name', () {
     final isRoot = me == 'root';
 
     /// Trusted owners for the temp-file cases: root (for `/` and the system
