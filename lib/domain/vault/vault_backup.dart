@@ -213,6 +213,7 @@ VaultImportPlan planVaultImport({
   }
 
   final remapped = [for (final r in incoming) _remap(r, hostMap)];
+  final matchedLocalIds = hostMap.values.toSet();
 
   // Snippet copies under another id.
   final localSnippets =
@@ -251,6 +252,13 @@ VaultImportPlan planVaultImport({
     if (r.kind == VaultRecordKind.snippet && skippedSnippetIds.contains(r.id)) {
       continue;
     }
+    if (r.kind == VaultRecordKind.host) {
+      final current = localByKey[vaultRecordKey(r)];
+      if (current != null) {
+        candidates.add(_keepLocalHostTrust(r, current));
+        continue;
+      }
+    }
     if (r.kind == VaultRecordKind.hostKey) {
       final current = localByKey[vaultRecordKey(r)];
       if (current != null) {
@@ -259,6 +267,11 @@ VaultImportPlan planVaultImport({
             VaultPinConflict(hostId: r.id, alias: aliasOf[r.id] ?? r.id),
           );
         }
+        continue;
+      }
+      // A host matched only by address never takes a pin from the file:
+      // its first connect goes through TOFU on this phone.
+      if (matchedLocalIds.contains(r.id)) {
         continue;
       }
     }
@@ -311,6 +324,21 @@ VaultImportPlan planVaultImport({
         skippedSnippets: skippedSnippetIds.length,
       );
   }
+}
+
+/// Host fields that decide how, and how safely, Kelola reaches a host.
+/// A backup may tighten read-only but never loosens or reroutes a host that
+/// is already on this phone.
+const _localHostTrustKeys = ['jumpHostId', 'keyAlias', 'sshCertificate'];
+
+VaultRecord _keepLocalHostTrust(VaultRecord incoming, VaultRecord local) {
+  final payload = {...incoming.payload};
+  for (final key in _localHostTrustKeys) {
+    payload[key] = local.payload[key];
+  }
+  payload['readOnly'] =
+      local.payload['readOnly'] == true || incoming.payload['readOnly'] == true;
+  return incoming.copyWith(payload: payload);
 }
 
 bool _sameSnippet(Map<String, Object?> local, Map<String, Object?> incoming) {

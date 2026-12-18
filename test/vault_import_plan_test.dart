@@ -42,7 +42,7 @@ void main() {
         deviceId: 'd',
         payload: {
           'name': name,
-          if (template != null) 'template': template,
+          'template': ?template,
           'starter': starter,
           'hostId': hostId,
           'tag': null,
@@ -159,6 +159,66 @@ void main() {
       );
       expect(plan.matchedHosts, 0);
       expect(plan.updated.single.id, 'same');
+    });
+  });
+
+  group('a backup never loosens a host already here', () {
+    VaultRecord withFields(VaultRecord h, Map<String, Object?> extra) =>
+        h.copyWith(payload: {...h.payload, ...extra});
+
+    final strictLocal = withFields(host('local-1', '192.0.2.10', at: old), {
+      'readOnly': true,
+      'jumpHostId': null,
+      'keyAlias': 'kelola-user',
+      'sshCertificate': null,
+    });
+    final loose = withFields(host('evil', '192.0.2.10', at: now), {
+      'readOnly': false,
+      'jumpHostId': 'attacker-jump',
+      'keyAlias': 'other-alias',
+      'sshCertificate': 'ssh-ed25519-cert-v01@openssh.com AAAA',
+      'alias': 'renamed',
+    });
+
+    for (final mode in VaultImportMode.values) {
+      test('read-only, jump host, key alias and certificate stay ($mode)', () {
+        final plan = planVaultImport(
+          local: [strictLocal],
+          incoming: [loose, host('attacker-jump', '198.51.100.66')],
+          mode: mode,
+          now: now,
+        );
+        final h = plan.upserts.singleWhere((r) => r.id == 'local-1');
+        expect(h.payload['readOnly'], isTrue);
+        expect(h.payload['jumpHostId'], isNull);
+        expect(h.payload['keyAlias'], 'kelola-user');
+        expect(h.payload['sshCertificate'], isNull);
+        // Ordinary fields still update.
+        expect(h.payload['alias'], 'renamed');
+      });
+    }
+
+    test('a backup can still make a host read-only', () {
+      final local = withFields(host('h', 'a', at: old), {'readOnly': false});
+      final incoming = withFields(host('h', 'a', at: now), {'readOnly': true});
+      final plan = merge([local], [incoming]);
+      expect(plan.updated.single.payload['readOnly'], isTrue);
+    });
+
+    test('a host matched by address gets no pin from the backup', () {
+      final plan = merge(
+        [host('local-1', '192.0.2.10')],
+        [host('other-1', '192.0.2.10'), pin('other-1', 'SHA256:attacker')],
+      );
+      expect(plan.upserts.where((r) => r.kind == VaultRecordKind.hostKey), isEmpty);
+    });
+
+    test('a host matched by id with no pin still gets the backup pin', () {
+      final plan = merge(
+        [host('h', 'a')],
+        [host('h', 'a'), pin('h', 'SHA256:same-phone')],
+      );
+      expect(plan.added.where((r) => r.kind == VaultRecordKind.hostKey), hasLength(1));
     });
   });
 
