@@ -127,6 +127,66 @@ void main() {
     });
   });
 
+  group('iOS confirmPresence prompts every time, like Android', () {
+    final swift = File('ios/Runner/HardwareSignerPlugin.swift')
+        .readAsStringSync()
+        .replaceAll('\r\n', '\n');
+
+    String body() {
+      final start = swift.indexOf('private func confirmPresence(');
+      expect(start, greaterThan(-1));
+      return swift.substring(start, swift.indexOf('\n  }\n', start));
+    }
+
+    test('the channel routes confirmPresence to it', () {
+      expect(swift, contains('case "confirmPresence":'));
+      expect(swift, contains('confirmPresence(reason: reason, result: result)'));
+    });
+
+    test('a fresh LAContext per call with no reuse window', () {
+      final fn = body();
+      expect(fn, contains('let context = LAContext()'));
+      expect(fn, contains('touchIDAuthenticationAllowableReuseDuration = 0'));
+      expect(swift, isNot(contains('var context: LAContext')));
+      expect(swift, isNot(contains('let context: LAContext')));
+      // Biometrics only, like Android's BIOMETRIC_STRONG: no passcode.
+      expect(
+        fn,
+        contains(
+          'canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error:',
+        ),
+      );
+      expect(fn, contains('.deviceOwnerAuthenticationWithBiometrics,\n'));
+      expect(
+        RegExp(r'\.deviceOwnerAuthentication\b(?!WithBiometrics)').hasMatch(fn),
+        isFalse,
+      );
+      expect(fn, contains('localizedFallbackTitle = ""'));
+      expect(fn, contains('localizedReason: reason'));
+    });
+
+    test('busy, success and failure match the Android contract', () {
+      final fn = body();
+      final busy = fn.indexOf('"busy"');
+      expect(busy, greaterThan(-1));
+      expect(busy, lessThan(fn.indexOf('evaluatePolicy(')));
+      expect(fn, contains('result(nil)'));
+      expect(fn, contains('code: "auth_failed"'));
+      // Only the codes HardwareSignerPlugin.kt uses for confirmPresence.
+      final codes = RegExp(r'code: "(\w+)"')
+          .allMatches(fn)
+          .map((m) => m.group(1))
+          .toSet();
+      expect(codes.difference({'busy', 'auth_failed'}), isEmpty);
+    });
+
+    test('every way out answers once, on the main thread', () {
+      final fn = body();
+      expect(fn, contains('DispatchQueue.main.async'));
+      expect('presencePending = false'.allMatches(fn), hasLength(1));
+    });
+  });
+
   test('enrollment screen surfaces authRequired', () {
     final dart = File(
       'lib/presentation/screens/enrollment_screen.dart',
