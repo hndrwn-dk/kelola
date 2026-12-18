@@ -21,6 +21,7 @@ import 'package:kelola/data/app_lock/method_channel_app_lock.dart';
 import 'package:kelola/data/keep_awake/wakelock_plus_port.dart';
 import 'package:kelola/data/keystore/hardware_signer.dart';
 import 'package:kelola/data/keystore/key_presence.dart';
+import 'package:kelola/data/vault/vault_backup_file.dart';
 import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/data/keystore/method_channel_hardware_signer.dart';
 import 'package:kelola/data/ssh/host_key_policy.dart';
@@ -491,6 +492,11 @@ final vaultControllerProvider = Provider<VaultController>((ref) {
     entitlement: ref.watch(entitlementProvider),
   );
 });
+
+/// M60.3: system file picker for the backup file. Tests override it.
+final backupFileIoProvider = Provider<BackupFileIo>(
+  (ref) => const FilePickerBackupFileIo(),
+);
 
 final hostsProvider = StreamProvider<List<Host>>((ref) {
   return ref.watch(hostRepositoryProvider).watchList().map(sortByAttention);
