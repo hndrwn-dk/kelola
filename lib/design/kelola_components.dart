@@ -1489,12 +1489,16 @@ class KelolaInput extends StatelessWidget {
     this.onChanged,
     this.onSubmitted,
     this.error,
+    this.obscure = false,
   });
 
   final String label;
   final TextEditingController? controller;
   final String? hint;
   final bool mono;
+
+  /// Secret entry (a passphrase): hidden text, no suggestions or autocorrect.
+  final bool obscure;
 
   /// A value a host reads, shown in the UI font. Keeps the keyboard from
   /// correcting it. [mono] fields always get this.
@@ -1509,7 +1513,7 @@ class KelolaInput extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.kc;
-    final literal = mono || plain;
+    final literal = mono || plain || obscure;
     final valueStyle = mono
         ? KelolaType.mono(color: c.text, size: 13)
         : KelolaType.display(color: c.text, size: 15);
@@ -1527,9 +1531,11 @@ class KelolaInput extends StatelessWidget {
               literal ? SmartDashesType.disabled : SmartDashesType.enabled,
           smartQuotesType:
               literal ? SmartQuotesType.disabled : SmartQuotesType.enabled,
+          obscureText: obscure,
           controller: controller,
           focusNode: focusNode,
-          keyboardType: keyboardType,
+          keyboardType:
+              obscure ? TextInputType.visiblePassword : keyboardType,
           textInputAction: textInputAction,
           onChanged: onChanged,
           onSubmitted: onSubmitted,

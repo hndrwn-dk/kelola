@@ -12,6 +12,7 @@ import 'package:kelola/domain/vault/vault.dart';
 import 'package:kelola/presentation/host_env/env_bindings_sheet.dart';
 import 'package:kelola/presentation/pro_locked_sheet.dart';
 import 'package:kelola/presentation/screens/help_screen.dart';
+import 'package:kelola/presentation/vault/vault_backup_sheets.dart';
 import 'package:kelola/providers.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -239,28 +240,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Passphrase-sealed blob. File export is free. '
+                    'Passphrase-sealed backup. The backup file is free. '
                     'LAN and the host copy need unlock.',
                     style: KelolaType.body(color: c.muted, size: 13),
                   ),
                   const SizedBox(height: 12),
                   ServiceRow(
                     risk: RiskLevel.read,
-                    name: 'Export file',
-                    meta: 'share sealed blob',
+                    name: 'Save backup file',
+                    meta: 'save as, passphrase-sealed',
                     onTap: () {
                       Navigator.of(ctx).pop();
-                      _exportVaultFile();
+                      exportVaultBackup(context, ref);
                     },
                   ),
                   const SizedBox(height: 6),
                   ServiceRow(
                     risk: RiskLevel.mutate,
-                    name: 'Import file',
-                    meta: 'paste sealed blob',
+                    name: 'Open backup file',
+                    meta: 'preview, then merge or replace',
                     onTap: () {
                       Navigator.of(ctx).pop();
-                      _importVaultFile();
+                      importVaultBackupFile(context, ref);
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  ServiceRow(
+                    risk: RiskLevel.mutate,
+                    name: 'Paste backup text',
+                    meta: 'sealed blob',
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _pasteVaultBackup();
                     },
                   ),
                   const SizedBox(height: 6),
@@ -318,6 +329,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 KelolaInput(
                   label: 'passphrase',
                   controller: controller,
+                  obscure: true,
                 ),
                 const SizedBox(height: 10),
                 ServiceRow(
@@ -390,20 +402,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
-  Future<void> _exportVaultFile() async {
-    final passphrase = await _askPassphrase('Export vault');
-    if (passphrase == null || !mounted) {
-      return;
-    }
-    final blob = await ref.read(vaultControllerProvider).exportSealed(passphrase);
-    await Share.share(blob, subject: 'Kelola vault');
-  }
-
-  Future<void> _importVaultFile() async {
-    final passphrase = await _askPassphrase('Import vault');
-    if (passphrase == null || !mounted) {
-      return;
-    }
+  Future<void> _pasteVaultBackup() async {
     final paste = TextEditingController();
     final c = context.kc;
     final raw = await showModalBottomSheet<String>(
@@ -425,7 +424,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Paste sealed blob',
+                  'Paste backup text',
                   style: KelolaType.display(color: c.text, size: 16),
                 ),
                 const SizedBox(height: 10),
@@ -433,8 +432,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 const SizedBox(height: 10),
                 ServiceRow(
                   risk: RiskLevel.mutate,
-                  name: 'Preview',
-                  meta: 'diff before apply',
+                  name: 'Continue',
+                  meta: 'passphrase next',
                   onTap: () => Navigator.of(ctx).pop(paste.text),
                 ),
               ],
@@ -447,10 +446,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (raw == null || raw.trim().isEmpty || !mounted) {
       return;
     }
-    final diff = await ref
-        .read(vaultControllerProvider)
-        .previewImport(raw.trim(), passphrase);
-    await _showDiff(diff);
+    await importVaultBackupText(context, ref, raw.trim());
   }
 
   Future<void> _openRemoteVault(bool unlocked) async {

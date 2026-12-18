@@ -48,8 +48,7 @@ VaultPlaintext withBackupMetadata(
       ...plain.extras,
       kBackupExportedAtKey: exportedAt.toUtc().toIso8601String(),
       kBackupAppVersionKey: appVersion,
-      if (exporterKeyFingerprint != null)
-        kBackupKeyFingerprintKey: exporterKeyFingerprint,
+      kBackupKeyFingerprintKey: ?exporterKeyFingerprint,
     },
   );
 }
