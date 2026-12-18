@@ -149,7 +149,19 @@ void main() {
       expect(fn, contains('touchIDAuthenticationAllowableReuseDuration = 0'));
       expect(swift, isNot(contains('var context: LAContext')));
       expect(swift, isNot(contains('let context: LAContext')));
-      expect(fn, contains('.deviceOwnerAuthentication,'));
+      // Biometrics only, like Android's BIOMETRIC_STRONG: no passcode.
+      expect(
+        fn,
+        contains(
+          'canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error:',
+        ),
+      );
+      expect(fn, contains('.deviceOwnerAuthenticationWithBiometrics,\n'));
+      expect(
+        RegExp(r'\.deviceOwnerAuthentication\b(?!WithBiometrics)').hasMatch(fn),
+        isFalse,
+      );
+      expect(fn, contains('localizedFallbackTitle = ""'));
       expect(fn, contains('localizedReason: reason'));
     });
 

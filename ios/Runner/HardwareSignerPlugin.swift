@@ -73,6 +73,8 @@ public class HardwareSignerPlugin: NSObject, FlutterPlugin {
   /// Destructive actions and TOFU pinning. Same contract as Android: nil on
   /// success, auth_failed on cancel or failure, busy while a prompt is open.
   /// A new LAContext each call, so an earlier unlock is never reused.
+  /// Biometrics only, with no passcode button, to match Android's
+  /// BIOMETRIC_STRONG and the key's .biometryCurrentSet policy.
   private func confirmPresence(reason: String, result: @escaping FlutterResult) {
     if presencePending {
       result(FlutterError(code: "busy", message: "another prompt is open", details: nil))
@@ -80,8 +82,9 @@ public class HardwareSignerPlugin: NSObject, FlutterPlugin {
     }
     let context = LAContext()
     context.touchIDAuthenticationAllowableReuseDuration = 0
+    context.localizedFallbackTitle = ""
     var policyError: NSError?
-    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
+    guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &policyError) else {
       result(FlutterError(
         code: "auth_failed",
         message: policyError?.localizedDescription ?? "authentication unavailable",
@@ -91,7 +94,7 @@ public class HardwareSignerPlugin: NSObject, FlutterPlugin {
     }
     presencePending = true
     context.evaluatePolicy(
-      .deviceOwnerAuthentication,
+      .deviceOwnerAuthenticationWithBiometrics,
       localizedReason: reason
     ) { success, error in
       DispatchQueue.main.async {
