@@ -37,6 +37,10 @@ public class HardwareSignerPlugin: NSObject, FlutterPlugin {
       } catch {
         result(signError(error))
       }
+    case "confirmPresence":
+      let given = args?["reason"] as? String ?? ""
+      let reason = given.isEmpty ? "Confirm destructive action" : given
+      confirmPresence(reason: reason, result: result)
     case "keyExists":
       guard let alias = args?["alias"] as? String else {
         result(FlutterError(code: "bad_args", message: "alias required", details: nil))
@@ -61,6 +65,50 @@ public class HardwareSignerPlugin: NSObject, FlutterPlugin {
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private var presencePending = false
+
+  /// Destructive actions and TOFU pinning. Same contract as Android: nil on
+  /// success, auth_failed on cancel or failure, busy while a prompt is open.
+  /// A new LAContext each call, so an earlier unlock is never reused.
+  /// Biometrics only, with no passcode button, to match Android's
+  /// BIOMETRIC_STRONG and the key's .biometryCurrentSet policy.
+  private func confirmPresence(reason: String, result: @escaping FlutterResult) {
+    if presencePending {
+      result(FlutterError(code: "busy", message: "another prompt is open", details: nil))
+      return
+    }
+    let context = LAContext()
+    context.touchIDAuthenticationAllowableReuseDuration = 0
+    context.localizedFallbackTitle = ""
+    var policyError: NSError?
+    guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &policyError) else {
+      result(FlutterError(
+        code: "auth_failed",
+        message: policyError?.localizedDescription ?? "authentication unavailable",
+        details: nil
+      ))
+      return
+    }
+    presencePending = true
+    context.evaluatePolicy(
+      .deviceOwnerAuthenticationWithBiometrics,
+      localizedReason: reason
+    ) { success, error in
+      DispatchQueue.main.async {
+        self.presencePending = false
+        if success {
+          result(nil)
+        } else {
+          result(FlutterError(
+            code: "auth_failed",
+            message: error?.localizedDescription ?? "authentication failed",
+            details: nil
+          ))
+        }
+      }
     }
   }
 
