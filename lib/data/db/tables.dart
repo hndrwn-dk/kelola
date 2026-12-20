@@ -25,6 +25,27 @@ class Hosts extends Table {
   BoolColumn get agentForward => boolean().withDefault(const Constant(false))();
   TextColumn get sshCertificate => text().nullable()();
 
+  /// 'SHA256:…' of the device key this host last accepted. Null means unknown.
+  /// Per phone: never put in a vault record, a backup or a handoff bundle.
+  TextColumn get trustedKeyFp => text().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// M60.2: local log of key handoffs. Never exported, never in a snapshot.
+@DataClassName('HandoffEventRow')
+class HandoffEvents extends Table {
+  TextColumn get id => text()(); // uuid v7
+  DateTimeColumn get timestampUtc => dateTime()();
+  TextColumn get role => text()(); // 'old' | 'new'
+  TextColumn get peerLabel => text()(); // sanitized label, ≤ 32 chars
+  TextColumn get peerKeyFp => text()(); // 'SHA256:…'
+  TextColumn get hostId => text().nullable()(); // null for session-level rows
+  TextColumn get action => text()(); // 'rollout' | 'verify' | 'revoke' | 'bundle'
+  TextColumn get result => text()();
+  TextColumn get errorExcerpt => text().nullable()(); // ≤ 200 chars
+
   @override
   Set<Column<Object>> get primaryKey => {id};
 }

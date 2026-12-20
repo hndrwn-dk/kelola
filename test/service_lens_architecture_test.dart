@@ -28,7 +28,7 @@ import 'package:kelola/domain/sudo/web_sudoers_grant.dart';
 /// billing gate, and never change the database schema.
 
 /// `schemaVersion` the lenses (M52, M53) were built against. Neither adds a Drift change.
-const _schemaVersionPinned = 28;
+const _schemaVersionPinned = 29;
 
 HostFacts _facts(InitSystem init) => HostFacts(
   osId: 'ubuntu',

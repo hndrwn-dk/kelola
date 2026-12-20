@@ -246,6 +246,17 @@ class $HostsTable extends Hosts with TableInfo<$HostsTable, HostRow> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _trustedKeyFpMeta = const VerificationMeta(
+    'trustedKeyFp',
+  );
+  @override
+  late final GeneratedColumn<String> trustedKeyFp = GeneratedColumn<String>(
+    'trusted_key_fp',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -269,6 +280,7 @@ class $HostsTable extends Hosts with TableInfo<$HostsTable, HostRow> {
     sudoNeedsPassword,
     agentForward,
     sshCertificate,
+    trustedKeyFp,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -441,6 +453,15 @@ class $HostsTable extends Hosts with TableInfo<$HostsTable, HostRow> {
         ),
       );
     }
+    if (data.containsKey('trusted_key_fp')) {
+      context.handle(
+        _trustedKeyFpMeta,
+        trustedKeyFp.isAcceptableOrUnknown(
+          data['trusted_key_fp']!,
+          _trustedKeyFpMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -534,6 +555,10 @@ class $HostsTable extends Hosts with TableInfo<$HostsTable, HostRow> {
         DriftSqlType.string,
         data['${effectivePrefix}ssh_certificate'],
       ),
+      trustedKeyFp: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}trusted_key_fp'],
+      ),
     );
   }
 
@@ -565,6 +590,10 @@ class HostRow extends DataClass implements Insertable<HostRow> {
   final bool sudoNeedsPassword;
   final bool agentForward;
   final String? sshCertificate;
+
+  /// 'SHA256:…' of the device key this host last accepted. Null means unknown.
+  /// Per phone: never put in a vault record, a backup or a handoff bundle.
+  final String? trustedKeyFp;
   const HostRow({
     required this.id,
     required this.alias,
@@ -587,6 +616,7 @@ class HostRow extends DataClass implements Insertable<HostRow> {
     required this.sudoNeedsPassword,
     required this.agentForward,
     this.sshCertificate,
+    this.trustedKeyFp,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -630,6 +660,9 @@ class HostRow extends DataClass implements Insertable<HostRow> {
     if (!nullToAbsent || sshCertificate != null) {
       map['ssh_certificate'] = Variable<String>(sshCertificate);
     }
+    if (!nullToAbsent || trustedKeyFp != null) {
+      map['trusted_key_fp'] = Variable<String>(trustedKeyFp);
+    }
     return map;
   }
 
@@ -672,6 +705,9 @@ class HostRow extends DataClass implements Insertable<HostRow> {
       sshCertificate: sshCertificate == null && nullToAbsent
           ? const Value.absent()
           : Value(sshCertificate),
+      trustedKeyFp: trustedKeyFp == null && nullToAbsent
+          ? const Value.absent()
+          : Value(trustedKeyFp),
     );
   }
 
@@ -702,6 +738,7 @@ class HostRow extends DataClass implements Insertable<HostRow> {
       sudoNeedsPassword: serializer.fromJson<bool>(json['sudoNeedsPassword']),
       agentForward: serializer.fromJson<bool>(json['agentForward']),
       sshCertificate: serializer.fromJson<String?>(json['sshCertificate']),
+      trustedKeyFp: serializer.fromJson<String?>(json['trustedKeyFp']),
     );
   }
   @override
@@ -729,6 +766,7 @@ class HostRow extends DataClass implements Insertable<HostRow> {
       'sudoNeedsPassword': serializer.toJson<bool>(sudoNeedsPassword),
       'agentForward': serializer.toJson<bool>(agentForward),
       'sshCertificate': serializer.toJson<String?>(sshCertificate),
+      'trustedKeyFp': serializer.toJson<String?>(trustedKeyFp),
     };
   }
 
@@ -754,6 +792,7 @@ class HostRow extends DataClass implements Insertable<HostRow> {
     bool? sudoNeedsPassword,
     bool? agentForward,
     Value<String?> sshCertificate = const Value.absent(),
+    Value<String?> trustedKeyFp = const Value.absent(),
   }) => HostRow(
     id: id ?? this.id,
     alias: alias ?? this.alias,
@@ -782,6 +821,7 @@ class HostRow extends DataClass implements Insertable<HostRow> {
     sshCertificate: sshCertificate.present
         ? sshCertificate.value
         : this.sshCertificate,
+    trustedKeyFp: trustedKeyFp.present ? trustedKeyFp.value : this.trustedKeyFp,
   );
   HostRow copyWithCompanion(HostsCompanion data) {
     return HostRow(
@@ -822,6 +862,9 @@ class HostRow extends DataClass implements Insertable<HostRow> {
       sshCertificate: data.sshCertificate.present
           ? data.sshCertificate.value
           : this.sshCertificate,
+      trustedKeyFp: data.trustedKeyFp.present
+          ? data.trustedKeyFp.value
+          : this.trustedKeyFp,
     );
   }
 
@@ -848,7 +891,8 @@ class HostRow extends DataClass implements Insertable<HostRow> {
           ..write('updatedAt: $updatedAt, ')
           ..write('sudoNeedsPassword: $sudoNeedsPassword, ')
           ..write('agentForward: $agentForward, ')
-          ..write('sshCertificate: $sshCertificate')
+          ..write('sshCertificate: $sshCertificate, ')
+          ..write('trustedKeyFp: $trustedKeyFp')
           ..write(')'))
         .toString();
   }
@@ -876,6 +920,7 @@ class HostRow extends DataClass implements Insertable<HostRow> {
     sudoNeedsPassword,
     agentForward,
     sshCertificate,
+    trustedKeyFp,
   ]);
   @override
   bool operator ==(Object other) =>
@@ -901,7 +946,8 @@ class HostRow extends DataClass implements Insertable<HostRow> {
           other.updatedAt == this.updatedAt &&
           other.sudoNeedsPassword == this.sudoNeedsPassword &&
           other.agentForward == this.agentForward &&
-          other.sshCertificate == this.sshCertificate);
+          other.sshCertificate == this.sshCertificate &&
+          other.trustedKeyFp == this.trustedKeyFp);
 }
 
 class HostsCompanion extends UpdateCompanion<HostRow> {
@@ -926,6 +972,7 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
   final Value<bool> sudoNeedsPassword;
   final Value<bool> agentForward;
   final Value<String?> sshCertificate;
+  final Value<String?> trustedKeyFp;
   final Value<int> rowid;
   const HostsCompanion({
     this.id = const Value.absent(),
@@ -949,6 +996,7 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
     this.sudoNeedsPassword = const Value.absent(),
     this.agentForward = const Value.absent(),
     this.sshCertificate = const Value.absent(),
+    this.trustedKeyFp = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   HostsCompanion.insert({
@@ -973,6 +1021,7 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
     this.sudoNeedsPassword = const Value.absent(),
     this.agentForward = const Value.absent(),
     this.sshCertificate = const Value.absent(),
+    this.trustedKeyFp = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        alias = Value(alias),
@@ -1002,6 +1051,7 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
     Expression<bool>? sudoNeedsPassword,
     Expression<bool>? agentForward,
     Expression<String>? sshCertificate,
+    Expression<String>? trustedKeyFp,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1026,6 +1076,7 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
       if (sudoNeedsPassword != null) 'sudo_needs_password': sudoNeedsPassword,
       if (agentForward != null) 'agent_forward': agentForward,
       if (sshCertificate != null) 'ssh_certificate': sshCertificate,
+      if (trustedKeyFp != null) 'trusted_key_fp': trustedKeyFp,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1052,6 +1103,7 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
     Value<bool>? sudoNeedsPassword,
     Value<bool>? agentForward,
     Value<String?>? sshCertificate,
+    Value<String?>? trustedKeyFp,
     Value<int>? rowid,
   }) {
     return HostsCompanion(
@@ -1076,6 +1128,7 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
       sudoNeedsPassword: sudoNeedsPassword ?? this.sudoNeedsPassword,
       agentForward: agentForward ?? this.agentForward,
       sshCertificate: sshCertificate ?? this.sshCertificate,
+      trustedKeyFp: trustedKeyFp ?? this.trustedKeyFp,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1146,6 +1199,9 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
     if (sshCertificate.present) {
       map['ssh_certificate'] = Variable<String>(sshCertificate.value);
     }
+    if (trustedKeyFp.present) {
+      map['trusted_key_fp'] = Variable<String>(trustedKeyFp.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1176,6 +1232,7 @@ class HostsCompanion extends UpdateCompanion<HostRow> {
           ..write('sudoNeedsPassword: $sudoNeedsPassword, ')
           ..write('agentForward: $agentForward, ')
           ..write('sshCertificate: $sshCertificate, ')
+          ..write('trustedKeyFp: $trustedKeyFp, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -10565,6 +10622,570 @@ class PackageListCacheCompanion extends UpdateCompanion<PackageListCacheRow> {
   }
 }
 
+class $HandoffEventsTable extends HandoffEvents
+    with TableInfo<$HandoffEventsTable, HandoffEventRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $HandoffEventsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _timestampUtcMeta = const VerificationMeta(
+    'timestampUtc',
+  );
+  @override
+  late final GeneratedColumn<DateTime> timestampUtc = GeneratedColumn<DateTime>(
+    'timestamp_utc',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _roleMeta = const VerificationMeta('role');
+  @override
+  late final GeneratedColumn<String> role = GeneratedColumn<String>(
+    'role',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _peerLabelMeta = const VerificationMeta(
+    'peerLabel',
+  );
+  @override
+  late final GeneratedColumn<String> peerLabel = GeneratedColumn<String>(
+    'peer_label',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _peerKeyFpMeta = const VerificationMeta(
+    'peerKeyFp',
+  );
+  @override
+  late final GeneratedColumn<String> peerKeyFp = GeneratedColumn<String>(
+    'peer_key_fp',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _hostIdMeta = const VerificationMeta('hostId');
+  @override
+  late final GeneratedColumn<String> hostId = GeneratedColumn<String>(
+    'host_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _actionMeta = const VerificationMeta('action');
+  @override
+  late final GeneratedColumn<String> action = GeneratedColumn<String>(
+    'action',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _resultMeta = const VerificationMeta('result');
+  @override
+  late final GeneratedColumn<String> result = GeneratedColumn<String>(
+    'result',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _errorExcerptMeta = const VerificationMeta(
+    'errorExcerpt',
+  );
+  @override
+  late final GeneratedColumn<String> errorExcerpt = GeneratedColumn<String>(
+    'error_excerpt',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    timestampUtc,
+    role,
+    peerLabel,
+    peerKeyFp,
+    hostId,
+    action,
+    result,
+    errorExcerpt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'handoff_events';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<HandoffEventRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('timestamp_utc')) {
+      context.handle(
+        _timestampUtcMeta,
+        timestampUtc.isAcceptableOrUnknown(
+          data['timestamp_utc']!,
+          _timestampUtcMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_timestampUtcMeta);
+    }
+    if (data.containsKey('role')) {
+      context.handle(
+        _roleMeta,
+        role.isAcceptableOrUnknown(data['role']!, _roleMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_roleMeta);
+    }
+    if (data.containsKey('peer_label')) {
+      context.handle(
+        _peerLabelMeta,
+        peerLabel.isAcceptableOrUnknown(data['peer_label']!, _peerLabelMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_peerLabelMeta);
+    }
+    if (data.containsKey('peer_key_fp')) {
+      context.handle(
+        _peerKeyFpMeta,
+        peerKeyFp.isAcceptableOrUnknown(data['peer_key_fp']!, _peerKeyFpMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_peerKeyFpMeta);
+    }
+    if (data.containsKey('host_id')) {
+      context.handle(
+        _hostIdMeta,
+        hostId.isAcceptableOrUnknown(data['host_id']!, _hostIdMeta),
+      );
+    }
+    if (data.containsKey('action')) {
+      context.handle(
+        _actionMeta,
+        action.isAcceptableOrUnknown(data['action']!, _actionMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_actionMeta);
+    }
+    if (data.containsKey('result')) {
+      context.handle(
+        _resultMeta,
+        result.isAcceptableOrUnknown(data['result']!, _resultMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_resultMeta);
+    }
+    if (data.containsKey('error_excerpt')) {
+      context.handle(
+        _errorExcerptMeta,
+        errorExcerpt.isAcceptableOrUnknown(
+          data['error_excerpt']!,
+          _errorExcerptMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  HandoffEventRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return HandoffEventRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      timestampUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}timestamp_utc'],
+      )!,
+      role: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}role'],
+      )!,
+      peerLabel: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}peer_label'],
+      )!,
+      peerKeyFp: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}peer_key_fp'],
+      )!,
+      hostId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}host_id'],
+      ),
+      action: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}action'],
+      )!,
+      result: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}result'],
+      )!,
+      errorExcerpt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}error_excerpt'],
+      ),
+    );
+  }
+
+  @override
+  $HandoffEventsTable createAlias(String alias) {
+    return $HandoffEventsTable(attachedDatabase, alias);
+  }
+}
+
+class HandoffEventRow extends DataClass implements Insertable<HandoffEventRow> {
+  final String id;
+  final DateTime timestampUtc;
+  final String role;
+  final String peerLabel;
+  final String peerKeyFp;
+  final String? hostId;
+  final String action;
+  final String result;
+  final String? errorExcerpt;
+  const HandoffEventRow({
+    required this.id,
+    required this.timestampUtc,
+    required this.role,
+    required this.peerLabel,
+    required this.peerKeyFp,
+    this.hostId,
+    required this.action,
+    required this.result,
+    this.errorExcerpt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['timestamp_utc'] = Variable<DateTime>(timestampUtc);
+    map['role'] = Variable<String>(role);
+    map['peer_label'] = Variable<String>(peerLabel);
+    map['peer_key_fp'] = Variable<String>(peerKeyFp);
+    if (!nullToAbsent || hostId != null) {
+      map['host_id'] = Variable<String>(hostId);
+    }
+    map['action'] = Variable<String>(action);
+    map['result'] = Variable<String>(result);
+    if (!nullToAbsent || errorExcerpt != null) {
+      map['error_excerpt'] = Variable<String>(errorExcerpt);
+    }
+    return map;
+  }
+
+  HandoffEventsCompanion toCompanion(bool nullToAbsent) {
+    return HandoffEventsCompanion(
+      id: Value(id),
+      timestampUtc: Value(timestampUtc),
+      role: Value(role),
+      peerLabel: Value(peerLabel),
+      peerKeyFp: Value(peerKeyFp),
+      hostId: hostId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(hostId),
+      action: Value(action),
+      result: Value(result),
+      errorExcerpt: errorExcerpt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(errorExcerpt),
+    );
+  }
+
+  factory HandoffEventRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return HandoffEventRow(
+      id: serializer.fromJson<String>(json['id']),
+      timestampUtc: serializer.fromJson<DateTime>(json['timestampUtc']),
+      role: serializer.fromJson<String>(json['role']),
+      peerLabel: serializer.fromJson<String>(json['peerLabel']),
+      peerKeyFp: serializer.fromJson<String>(json['peerKeyFp']),
+      hostId: serializer.fromJson<String?>(json['hostId']),
+      action: serializer.fromJson<String>(json['action']),
+      result: serializer.fromJson<String>(json['result']),
+      errorExcerpt: serializer.fromJson<String?>(json['errorExcerpt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'timestampUtc': serializer.toJson<DateTime>(timestampUtc),
+      'role': serializer.toJson<String>(role),
+      'peerLabel': serializer.toJson<String>(peerLabel),
+      'peerKeyFp': serializer.toJson<String>(peerKeyFp),
+      'hostId': serializer.toJson<String?>(hostId),
+      'action': serializer.toJson<String>(action),
+      'result': serializer.toJson<String>(result),
+      'errorExcerpt': serializer.toJson<String?>(errorExcerpt),
+    };
+  }
+
+  HandoffEventRow copyWith({
+    String? id,
+    DateTime? timestampUtc,
+    String? role,
+    String? peerLabel,
+    String? peerKeyFp,
+    Value<String?> hostId = const Value.absent(),
+    String? action,
+    String? result,
+    Value<String?> errorExcerpt = const Value.absent(),
+  }) => HandoffEventRow(
+    id: id ?? this.id,
+    timestampUtc: timestampUtc ?? this.timestampUtc,
+    role: role ?? this.role,
+    peerLabel: peerLabel ?? this.peerLabel,
+    peerKeyFp: peerKeyFp ?? this.peerKeyFp,
+    hostId: hostId.present ? hostId.value : this.hostId,
+    action: action ?? this.action,
+    result: result ?? this.result,
+    errorExcerpt: errorExcerpt.present ? errorExcerpt.value : this.errorExcerpt,
+  );
+  HandoffEventRow copyWithCompanion(HandoffEventsCompanion data) {
+    return HandoffEventRow(
+      id: data.id.present ? data.id.value : this.id,
+      timestampUtc: data.timestampUtc.present
+          ? data.timestampUtc.value
+          : this.timestampUtc,
+      role: data.role.present ? data.role.value : this.role,
+      peerLabel: data.peerLabel.present ? data.peerLabel.value : this.peerLabel,
+      peerKeyFp: data.peerKeyFp.present ? data.peerKeyFp.value : this.peerKeyFp,
+      hostId: data.hostId.present ? data.hostId.value : this.hostId,
+      action: data.action.present ? data.action.value : this.action,
+      result: data.result.present ? data.result.value : this.result,
+      errorExcerpt: data.errorExcerpt.present
+          ? data.errorExcerpt.value
+          : this.errorExcerpt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('HandoffEventRow(')
+          ..write('id: $id, ')
+          ..write('timestampUtc: $timestampUtc, ')
+          ..write('role: $role, ')
+          ..write('peerLabel: $peerLabel, ')
+          ..write('peerKeyFp: $peerKeyFp, ')
+          ..write('hostId: $hostId, ')
+          ..write('action: $action, ')
+          ..write('result: $result, ')
+          ..write('errorExcerpt: $errorExcerpt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    timestampUtc,
+    role,
+    peerLabel,
+    peerKeyFp,
+    hostId,
+    action,
+    result,
+    errorExcerpt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is HandoffEventRow &&
+          other.id == this.id &&
+          other.timestampUtc == this.timestampUtc &&
+          other.role == this.role &&
+          other.peerLabel == this.peerLabel &&
+          other.peerKeyFp == this.peerKeyFp &&
+          other.hostId == this.hostId &&
+          other.action == this.action &&
+          other.result == this.result &&
+          other.errorExcerpt == this.errorExcerpt);
+}
+
+class HandoffEventsCompanion extends UpdateCompanion<HandoffEventRow> {
+  final Value<String> id;
+  final Value<DateTime> timestampUtc;
+  final Value<String> role;
+  final Value<String> peerLabel;
+  final Value<String> peerKeyFp;
+  final Value<String?> hostId;
+  final Value<String> action;
+  final Value<String> result;
+  final Value<String?> errorExcerpt;
+  final Value<int> rowid;
+  const HandoffEventsCompanion({
+    this.id = const Value.absent(),
+    this.timestampUtc = const Value.absent(),
+    this.role = const Value.absent(),
+    this.peerLabel = const Value.absent(),
+    this.peerKeyFp = const Value.absent(),
+    this.hostId = const Value.absent(),
+    this.action = const Value.absent(),
+    this.result = const Value.absent(),
+    this.errorExcerpt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  HandoffEventsCompanion.insert({
+    required String id,
+    required DateTime timestampUtc,
+    required String role,
+    required String peerLabel,
+    required String peerKeyFp,
+    this.hostId = const Value.absent(),
+    required String action,
+    required String result,
+    this.errorExcerpt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       timestampUtc = Value(timestampUtc),
+       role = Value(role),
+       peerLabel = Value(peerLabel),
+       peerKeyFp = Value(peerKeyFp),
+       action = Value(action),
+       result = Value(result);
+  static Insertable<HandoffEventRow> custom({
+    Expression<String>? id,
+    Expression<DateTime>? timestampUtc,
+    Expression<String>? role,
+    Expression<String>? peerLabel,
+    Expression<String>? peerKeyFp,
+    Expression<String>? hostId,
+    Expression<String>? action,
+    Expression<String>? result,
+    Expression<String>? errorExcerpt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (timestampUtc != null) 'timestamp_utc': timestampUtc,
+      if (role != null) 'role': role,
+      if (peerLabel != null) 'peer_label': peerLabel,
+      if (peerKeyFp != null) 'peer_key_fp': peerKeyFp,
+      if (hostId != null) 'host_id': hostId,
+      if (action != null) 'action': action,
+      if (result != null) 'result': result,
+      if (errorExcerpt != null) 'error_excerpt': errorExcerpt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  HandoffEventsCompanion copyWith({
+    Value<String>? id,
+    Value<DateTime>? timestampUtc,
+    Value<String>? role,
+    Value<String>? peerLabel,
+    Value<String>? peerKeyFp,
+    Value<String?>? hostId,
+    Value<String>? action,
+    Value<String>? result,
+    Value<String?>? errorExcerpt,
+    Value<int>? rowid,
+  }) {
+    return HandoffEventsCompanion(
+      id: id ?? this.id,
+      timestampUtc: timestampUtc ?? this.timestampUtc,
+      role: role ?? this.role,
+      peerLabel: peerLabel ?? this.peerLabel,
+      peerKeyFp: peerKeyFp ?? this.peerKeyFp,
+      hostId: hostId ?? this.hostId,
+      action: action ?? this.action,
+      result: result ?? this.result,
+      errorExcerpt: errorExcerpt ?? this.errorExcerpt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (timestampUtc.present) {
+      map['timestamp_utc'] = Variable<DateTime>(timestampUtc.value);
+    }
+    if (role.present) {
+      map['role'] = Variable<String>(role.value);
+    }
+    if (peerLabel.present) {
+      map['peer_label'] = Variable<String>(peerLabel.value);
+    }
+    if (peerKeyFp.present) {
+      map['peer_key_fp'] = Variable<String>(peerKeyFp.value);
+    }
+    if (hostId.present) {
+      map['host_id'] = Variable<String>(hostId.value);
+    }
+    if (action.present) {
+      map['action'] = Variable<String>(action.value);
+    }
+    if (result.present) {
+      map['result'] = Variable<String>(result.value);
+    }
+    if (errorExcerpt.present) {
+      map['error_excerpt'] = Variable<String>(errorExcerpt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('HandoffEventsCompanion(')
+          ..write('id: $id, ')
+          ..write('timestampUtc: $timestampUtc, ')
+          ..write('role: $role, ')
+          ..write('peerLabel: $peerLabel, ')
+          ..write('peerKeyFp: $peerKeyFp, ')
+          ..write('hostId: $hostId, ')
+          ..write('action: $action, ')
+          ..write('result: $result, ')
+          ..write('errorExcerpt: $errorExcerpt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$KelolaDatabase extends GeneratedDatabase {
   _$KelolaDatabase(QueryExecutor e) : super(e);
   $KelolaDatabaseManager get managers => $KelolaDatabaseManager(this);
@@ -10597,6 +11218,7 @@ abstract class _$KelolaDatabase extends GeneratedDatabase {
   late final $PackageListCacheTable packageListCache = $PackageListCacheTable(
     this,
   );
+  late final $HandoffEventsTable handoffEvents = $HandoffEventsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -10621,6 +11243,7 @@ abstract class _$KelolaDatabase extends GeneratedDatabase {
     vaultTombstones,
     envVars,
     packageListCache,
+    handoffEvents,
   ];
 }
 
@@ -10647,6 +11270,7 @@ typedef $$HostsTableCreateCompanionBuilder =
       Value<bool> sudoNeedsPassword,
       Value<bool> agentForward,
       Value<String?> sshCertificate,
+      Value<String?> trustedKeyFp,
       Value<int> rowid,
     });
 typedef $$HostsTableUpdateCompanionBuilder =
@@ -10672,6 +11296,7 @@ typedef $$HostsTableUpdateCompanionBuilder =
       Value<bool> sudoNeedsPassword,
       Value<bool> agentForward,
       Value<String?> sshCertificate,
+      Value<String?> trustedKeyFp,
       Value<int> rowid,
     });
 
@@ -10786,6 +11411,11 @@ class $$HostsTableFilterComposer
 
   ColumnFilters<String> get sshCertificate => $composableBuilder(
     column: $table.sshCertificate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get trustedKeyFp => $composableBuilder(
+    column: $table.trustedKeyFp,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -10903,6 +11533,11 @@ class $$HostsTableOrderingComposer
     column: $table.sshCertificate,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get trustedKeyFp => $composableBuilder(
+    column: $table.trustedKeyFp,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$HostsTableAnnotationComposer
@@ -10992,6 +11627,11 @@ class $$HostsTableAnnotationComposer
     column: $table.sshCertificate,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get trustedKeyFp => $composableBuilder(
+    column: $table.trustedKeyFp,
+    builder: (column) => column,
+  );
 }
 
 class $$HostsTableTableManager
@@ -11043,6 +11683,7 @@ class $$HostsTableTableManager
                 Value<bool> sudoNeedsPassword = const Value.absent(),
                 Value<bool> agentForward = const Value.absent(),
                 Value<String?> sshCertificate = const Value.absent(),
+                Value<String?> trustedKeyFp = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => HostsCompanion(
                 id: id,
@@ -11066,6 +11707,7 @@ class $$HostsTableTableManager
                 sudoNeedsPassword: sudoNeedsPassword,
                 agentForward: agentForward,
                 sshCertificate: sshCertificate,
+                trustedKeyFp: trustedKeyFp,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -11091,6 +11733,7 @@ class $$HostsTableTableManager
                 Value<bool> sudoNeedsPassword = const Value.absent(),
                 Value<bool> agentForward = const Value.absent(),
                 Value<String?> sshCertificate = const Value.absent(),
+                Value<String?> trustedKeyFp = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => HostsCompanion.insert(
                 id: id,
@@ -11114,6 +11757,7 @@ class $$HostsTableTableManager
                 sudoNeedsPassword: sudoNeedsPassword,
                 agentForward: agentForward,
                 sshCertificate: sshCertificate,
+                trustedKeyFp: trustedKeyFp,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -15926,6 +16570,292 @@ typedef $$PackageListCacheTableProcessedTableManager =
       PackageListCacheRow,
       PrefetchHooks Function()
     >;
+typedef $$HandoffEventsTableCreateCompanionBuilder =
+    HandoffEventsCompanion Function({
+      required String id,
+      required DateTime timestampUtc,
+      required String role,
+      required String peerLabel,
+      required String peerKeyFp,
+      Value<String?> hostId,
+      required String action,
+      required String result,
+      Value<String?> errorExcerpt,
+      Value<int> rowid,
+    });
+typedef $$HandoffEventsTableUpdateCompanionBuilder =
+    HandoffEventsCompanion Function({
+      Value<String> id,
+      Value<DateTime> timestampUtc,
+      Value<String> role,
+      Value<String> peerLabel,
+      Value<String> peerKeyFp,
+      Value<String?> hostId,
+      Value<String> action,
+      Value<String> result,
+      Value<String?> errorExcerpt,
+      Value<int> rowid,
+    });
+
+class $$HandoffEventsTableFilterComposer
+    extends Composer<_$KelolaDatabase, $HandoffEventsTable> {
+  $$HandoffEventsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get timestampUtc => $composableBuilder(
+    column: $table.timestampUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get role => $composableBuilder(
+    column: $table.role,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get peerLabel => $composableBuilder(
+    column: $table.peerLabel,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get peerKeyFp => $composableBuilder(
+    column: $table.peerKeyFp,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get hostId => $composableBuilder(
+    column: $table.hostId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get action => $composableBuilder(
+    column: $table.action,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get result => $composableBuilder(
+    column: $table.result,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get errorExcerpt => $composableBuilder(
+    column: $table.errorExcerpt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$HandoffEventsTableOrderingComposer
+    extends Composer<_$KelolaDatabase, $HandoffEventsTable> {
+  $$HandoffEventsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get timestampUtc => $composableBuilder(
+    column: $table.timestampUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get role => $composableBuilder(
+    column: $table.role,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get peerLabel => $composableBuilder(
+    column: $table.peerLabel,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get peerKeyFp => $composableBuilder(
+    column: $table.peerKeyFp,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get hostId => $composableBuilder(
+    column: $table.hostId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get action => $composableBuilder(
+    column: $table.action,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get result => $composableBuilder(
+    column: $table.result,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get errorExcerpt => $composableBuilder(
+    column: $table.errorExcerpt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$HandoffEventsTableAnnotationComposer
+    extends Composer<_$KelolaDatabase, $HandoffEventsTable> {
+  $$HandoffEventsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get timestampUtc => $composableBuilder(
+    column: $table.timestampUtc,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get role =>
+      $composableBuilder(column: $table.role, builder: (column) => column);
+
+  GeneratedColumn<String> get peerLabel =>
+      $composableBuilder(column: $table.peerLabel, builder: (column) => column);
+
+  GeneratedColumn<String> get peerKeyFp =>
+      $composableBuilder(column: $table.peerKeyFp, builder: (column) => column);
+
+  GeneratedColumn<String> get hostId =>
+      $composableBuilder(column: $table.hostId, builder: (column) => column);
+
+  GeneratedColumn<String> get action =>
+      $composableBuilder(column: $table.action, builder: (column) => column);
+
+  GeneratedColumn<String> get result =>
+      $composableBuilder(column: $table.result, builder: (column) => column);
+
+  GeneratedColumn<String> get errorExcerpt => $composableBuilder(
+    column: $table.errorExcerpt,
+    builder: (column) => column,
+  );
+}
+
+class $$HandoffEventsTableTableManager
+    extends
+        RootTableManager<
+          _$KelolaDatabase,
+          $HandoffEventsTable,
+          HandoffEventRow,
+          $$HandoffEventsTableFilterComposer,
+          $$HandoffEventsTableOrderingComposer,
+          $$HandoffEventsTableAnnotationComposer,
+          $$HandoffEventsTableCreateCompanionBuilder,
+          $$HandoffEventsTableUpdateCompanionBuilder,
+          (
+            HandoffEventRow,
+            BaseReferences<
+              _$KelolaDatabase,
+              $HandoffEventsTable,
+              HandoffEventRow
+            >,
+          ),
+          HandoffEventRow,
+          PrefetchHooks Function()
+        > {
+  $$HandoffEventsTableTableManager(
+    _$KelolaDatabase db,
+    $HandoffEventsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$HandoffEventsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$HandoffEventsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$HandoffEventsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<DateTime> timestampUtc = const Value.absent(),
+                Value<String> role = const Value.absent(),
+                Value<String> peerLabel = const Value.absent(),
+                Value<String> peerKeyFp = const Value.absent(),
+                Value<String?> hostId = const Value.absent(),
+                Value<String> action = const Value.absent(),
+                Value<String> result = const Value.absent(),
+                Value<String?> errorExcerpt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => HandoffEventsCompanion(
+                id: id,
+                timestampUtc: timestampUtc,
+                role: role,
+                peerLabel: peerLabel,
+                peerKeyFp: peerKeyFp,
+                hostId: hostId,
+                action: action,
+                result: result,
+                errorExcerpt: errorExcerpt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required DateTime timestampUtc,
+                required String role,
+                required String peerLabel,
+                required String peerKeyFp,
+                Value<String?> hostId = const Value.absent(),
+                required String action,
+                required String result,
+                Value<String?> errorExcerpt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => HandoffEventsCompanion.insert(
+                id: id,
+                timestampUtc: timestampUtc,
+                role: role,
+                peerLabel: peerLabel,
+                peerKeyFp: peerKeyFp,
+                hostId: hostId,
+                action: action,
+                result: result,
+                errorExcerpt: errorExcerpt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$HandoffEventsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$KelolaDatabase,
+      $HandoffEventsTable,
+      HandoffEventRow,
+      $$HandoffEventsTableFilterComposer,
+      $$HandoffEventsTableOrderingComposer,
+      $$HandoffEventsTableAnnotationComposer,
+      $$HandoffEventsTableCreateCompanionBuilder,
+      $$HandoffEventsTableUpdateCompanionBuilder,
+      (
+        HandoffEventRow,
+        BaseReferences<_$KelolaDatabase, $HandoffEventsTable, HandoffEventRow>,
+      ),
+      HandoffEventRow,
+      PrefetchHooks Function()
+    >;
 
 class $KelolaDatabaseManager {
   final _$KelolaDatabase _db;
@@ -15967,4 +16897,6 @@ class $KelolaDatabaseManager {
       $$EnvVarsTableTableManager(_db, _db.envVars);
   $$PackageListCacheTableTableManager get packageListCache =>
       $$PackageListCacheTableTableManager(_db, _db.packageListCache);
+  $$HandoffEventsTableTableManager get handoffEvents =>
+      $$HandoffEventsTableTableManager(_db, _db.handoffEvents);
 }

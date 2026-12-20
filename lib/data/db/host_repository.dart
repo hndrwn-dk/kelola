@@ -763,6 +763,17 @@ class HostRepository {
     );
   }
 
+  /// Remembers which device key [id] last accepted. Writes only on change, and
+  /// leaves `updatedAt` alone: this is local state, not a host edit to sync.
+  Future<void> setTrustedKeyFp(String id, String fp) async {
+    final row = await (_db.select(_db.hosts)..where((t) => t.id.equals(id)))
+        .getSingleOrNull();
+    if (row == null || row.trustedKeyFp == fp) return;
+    await (_db.update(_db.hosts)..where((t) => t.id.equals(id))).write(
+      HostsCompanion(trustedKeyFp: Value(fp)),
+    );
+  }
+
   Future<void> setSshCertificate(String id, String? value) {
     final trimmed = value?.trim();
     return (_db.update(_db.hosts)..where((t) => t.id.equals(id))).write(
@@ -1238,6 +1249,7 @@ class HostRepository {
       sudoNeedsPassword: row.sudoNeedsPassword,
       agentForward: row.agentForward,
       sshCertificate: row.sshCertificate,
+      trustedKeyFp: row.trustedKeyFp,
       tags: tags,
     );
   }
