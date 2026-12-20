@@ -74,10 +74,33 @@ void main() {
           r'{f=1} END {exit f ? 0 : 1}" "$TMP"',
         ),
       );
+    });
+
+    test('revoke sets its traps before mktemp, with TMP empty', () {
+      final lines = kHandoffRevokeScript.split('\n');
+      final empty = lines.indexOf('TMP=');
+      final onExit = lines.indexOf(r'trap "rm -f -- \"\$TMP\"" 0');
+      final onSignal =
+          lines.indexOf(r'trap "rm -f -- \"\$TMP\"; exit 15" 1 2 15');
+      final make = lines.indexWhere((l) => l.startsWith(r'TMP=$(mktemp '));
+      expect(empty, greaterThan(0));
+      expect(onExit, empty + 1);
+      expect(onSignal, empty + 2);
+      expect(make, empty + 3);
       expect(
-        kHandoffRevokeScript,
-        contains(r'trap "rm -f -- \"\$TMP\"" 0 1 2 15'),
+        RegExp('^trap ', multiLine: true).allMatches(kHandoffRevokeScript),
+        hasLength(2),
       );
+    });
+
+    test('rollout refuses a read-only file before any chmod or write', () {
+      final s = kHandoffRolloutScript;
+      final writable = s.indexOf(
+        r'[ -w "$AK" ] || { echo "KELOLA_RESULT=not_writable"; exit 14; }',
+      );
+      expect(writable, greaterThan(0));
+      expect(writable, lessThan(s.indexOf(r'chmod 600 "$AK"')));
+      expect(writable, lessThan(s.indexOf(r'>> "$AK"')));
     });
 
     test('revoke refuses a read-only file before making the temp file', () {

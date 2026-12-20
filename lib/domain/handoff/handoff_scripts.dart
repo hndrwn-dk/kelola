@@ -6,10 +6,11 @@ import 'package:kelola/domain/handoff/ssh_public_key.dart';
 
 // M60.2 rollout (§3.7) and revoke (§3.11) scripts.
 //
-// Both run as `sh -c '<script>' kelola-handoff` (plan deviation D6). The
-// script is a constant with no single quote, so it never needs escaping, and
-// key material only ever travels on stdin: never in argv, never in the
-// script. The scripts are built from lists of lines joined with '\n' so a
+// Both run through [handoffShCommand] as the one line
+// `sh -c 'eval "$(printf %s <base64 of script> | base64 -d)"' kelola-handoff`
+// (plan deviation D6, then base64 so a csh/tcsh login shell takes it too).
+// The script is a constant with no single quote, and key material only ever
+// travels on stdin: never in argv, never in the script. The scripts are built from lists of lines joined with '\n' so a
 // CRLF checkout of this file cannot put '\r' into what a host runs.
 // test/goldens/handoff_*.sh.golden pin them byte for byte.
 
@@ -23,6 +24,9 @@ const List<String> _rolloutLines = [
   r'mkdir -p "$HOME/.ssh" || exit 12',
   r'chmod 700 "$HOME/.ssh" 2>/dev/null',
   r'[ -f "$AK" ] || : > "$AK" || exit 13',
+  // A file the user made read-only stays that way: the chmod below must not
+  // quietly make it writable again.
+  r'[ -w "$AK" ] || { echo "KELOLA_RESULT=not_writable"; exit 14; }',
   r'if [ -s "$AK" ] && [ "$(tail -c 1 "$AK" | wc -l)" -eq 0 ]; then printf "\n" >> "$AK" || exit 14; fi',
   r'chmod 600 "$AK" 2>/dev/null',
   r'KEYPART=$(printf "%s\n" "$KEYLINE" | cut -d " " -f 1-2)',
@@ -48,10 +52,14 @@ const List<String> _revokeLines = [
   r'[ "$RC" -eq 1 ] && { echo "KELOLA_RESULT=not_present"; exit 0; }',
   r'[ "$RC" -eq 0 ] || exit 15',
   r'[ -w "$AK" ] || { echo "KELOLA_RESULT=not_writable"; exit 14; }',
+  // The traps are set before mktemp, with TMP empty, so a signal at any
+  // point ends as exit 15 (failed) and leaves no temp file. Exit 0 removes
+  // TMP on every exit path; after a successful mv TMP no longer exists, so
+  // that rm -f is a harmless no-op and never touches $AK.
+  r'TMP=',
+  r'trap "rm -f -- \"\$TMP\"" 0',
+  r'trap "rm -f -- \"\$TMP\"; exit 15" 1 2 15',
   r'TMP=$(mktemp "$HOME/.ssh/.kelola-revoke.XXXXXX") || { echo "KELOLA_RESULT=not_writable"; exit 14; }',
-  // Removes TMP on every exit path. After a successful mv TMP no longer
-  // exists, so this rm -f is a harmless no-op and never touches $AK.
-  r'trap "rm -f -- \"\$TMP\"" 0 1 2 15',
   // Drops lines whose first two fields are exactly OLD and counts them; awk
   // sees: ($1 " " $2) == o {n++; next} {print} END {exit n ? 0 : 3}
   r'awk -v o="$OLD" "(\$1 \" \" \$2) == o {n++; next} {print} END {exit n ? 0 : 3}" "$AK" > "$TMP"',
@@ -68,13 +76,13 @@ const List<String> _revokeLines = [
 
 /// Reads one `authorized_keys` line on stdin and appends it unless its key
 /// part is already present. Exit codes: 10 no input, 11 symlink, 12 mkdir,
-/// 13 create, 14 write, 15 not found after writing.
+/// 13 create, 14 not writable or write failed, 15 not found after writing.
 final String kHandoffRolloutScript = '${_rolloutLines.join('\n')}\n';
 
 /// Reads the old and the new key part (`type base64`) as two stdin lines and
 /// removes lines whose first two fields equal the old one. Exit codes: 10 no
-/// input, 11 symlink, 14 not writable, 15 failed, 16 new key absent, 17 old
-/// key present only behind options.
+/// input, 11 symlink, 14 not writable, 15 failed or killed by a signal, 16
+/// new key absent, 17 old key present only behind options.
 final String kHandoffRevokeScript = '${_revokeLines.join('\n')}\n';
 
 /// `sh -c 'eval "$(printf %s <base64> | base64 -d)"' kelola-handoff`: one

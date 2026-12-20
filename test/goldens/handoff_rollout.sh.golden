@@ -7,6 +7,7 @@ AK="$HOME/.ssh/authorized_keys"
 mkdir -p "$HOME/.ssh" || exit 12
 chmod 700 "$HOME/.ssh" 2>/dev/null
 [ -f "$AK" ] || : > "$AK" || exit 13
+[ -w "$AK" ] || { echo "KELOLA_RESULT=not_writable"; exit 14; }
 if [ -s "$AK" ] && [ "$(tail -c 1 "$AK" | wc -l)" -eq 0 ]; then printf "\n" >> "$AK" || exit 14; fi
 chmod 600 "$AK" 2>/dev/null
 KEYPART=$(printf "%s\n" "$KEYLINE" | cut -d " " -f 1-2)

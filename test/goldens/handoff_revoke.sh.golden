@@ -11,8 +11,10 @@ RC=$?
 [ "$RC" -eq 1 ] && { echo "KELOLA_RESULT=not_present"; exit 0; }
 [ "$RC" -eq 0 ] || exit 15
 [ -w "$AK" ] || { echo "KELOLA_RESULT=not_writable"; exit 14; }
+TMP=
+trap "rm -f -- \"\$TMP\"" 0
+trap "rm -f -- \"\$TMP\"; exit 15" 1 2 15
 TMP=$(mktemp "$HOME/.ssh/.kelola-revoke.XXXXXX") || { echo "KELOLA_RESULT=not_writable"; exit 14; }
-trap "rm -f -- \"\$TMP\"" 0 1 2 15
 awk -v o="$OLD" "(\$1 \" \" \$2) == o {n++; next} {print} END {exit n ? 0 : 3}" "$AK" > "$TMP"
 RC=$?
 [ "$RC" -eq 3 ] && { echo "KELOLA_RESULT=old_key_has_options"; exit 17; }
