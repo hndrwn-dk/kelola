@@ -23,5 +23,9 @@ enum RevokeResult {
   symlink,
   notWritable,
   refusedNoNewKey,
+
+  /// The old key is only there behind options (e.g. `from="…" <key>`):
+  /// nothing was changed; the user removes it by hand.
+  oldKeyHasOptions,
   failed,
 }

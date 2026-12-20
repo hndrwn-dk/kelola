@@ -13,9 +13,15 @@ const String kHandoffExtrasKey = 'handoff';
 /// alias, and a certificate is signed for the old key.
 const Set<String> kHandoffHostDropKeys = {'keyAlias', 'sshCertificate'};
 
-/// Dropped from every payload, on top of [kVaultSecretKeys]: per-phone trust
-/// and LLM approvals never travel, whatever record a later build puts them in.
-const Set<String> kHandoffDropKeys = {'trustedKeyFp', 'approval', 'approvals'};
+/// Dropped from every payload, on top of [kVaultSecretKeys]: per-phone trust,
+/// LLM approvals and the app-lock timeout (app lock is per device) never
+/// travel, whatever record a later build puts them in.
+const Set<String> kHandoffDropKeys = {
+  'trustedKeyFp',
+  'approval',
+  'approvals',
+  'appLockTimeoutSec',
+};
 
 final RegExp _keyFpPattern = RegExp(r'^SHA256:[A-Za-z0-9+/]{43}$');
 

@@ -10,13 +10,14 @@ grep -qF -- "$OLD" "$AK"
 RC=$?
 [ "$RC" -eq 1 ] && { echo "KELOLA_RESULT=not_present"; exit 0; }
 [ "$RC" -eq 0 ] || exit 15
+[ -w "$AK" ] || { echo "KELOLA_RESULT=not_writable"; exit 14; }
 TMP=$(mktemp "$HOME/.ssh/.kelola-revoke.XXXXXX") || { echo "KELOLA_RESULT=not_writable"; exit 14; }
-awk -v o="$OLD" "(\$1 \" \" \$2) != o" "$AK" > "$TMP" || { rm -f "$TMP"; exit 15; }
-awk 1 "$AK" | cmp -s - "$TMP"
+trap "rm -f -- \"\$TMP\"" 0 1 2 15
+awk -v o="$OLD" "(\$1 \" \" \$2) == o {n++; next} {print} END {exit n ? 0 : 3}" "$AK" > "$TMP"
 RC=$?
-[ "$RC" -eq 0 ] && { rm -f "$TMP"; echo "KELOLA_RESULT=not_present"; exit 0; }
-[ "$RC" -eq 1 ] || { rm -f "$TMP"; exit 15; }
-grep -qF -- "$NEW" "$TMP" || { rm -f "$TMP"; echo "KELOLA_RESULT=refused_no_new_key"; exit 16; }
-chmod 600 "$TMP" && mv "$TMP" "$AK" || { rm -f "$TMP"; echo "KELOLA_RESULT=not_writable"; exit 14; }
+[ "$RC" -eq 3 ] && { echo "KELOLA_RESULT=old_key_has_options"; exit 17; }
+[ "$RC" -eq 0 ] || exit 15
+awk -v k="$NEW" "index(\$0, k) && substr(\$1, 1, 1) != \"#\" {f=1} END {exit f ? 0 : 1}" "$TMP" || { echo "KELOLA_RESULT=refused_no_new_key"; exit 16; }
+chmod 600 "$TMP" && mv -f "$TMP" "$AK" || { echo "KELOLA_RESULT=not_writable"; exit 14; }
 command -v restorecon >/dev/null 2>&1 && restorecon -R "$HOME/.ssh" 2>/dev/null
 echo "KELOLA_RESULT=revoked"

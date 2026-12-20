@@ -59,11 +59,36 @@ void main() {
       }
     });
 
-    test('revoke awk program reaches sh with escaped dollars', () {
+    test('revoke awk programs and trap reach sh with escaped dollars', () {
       expect(
         kHandoffRevokeScript,
-        contains(r'awk -v o="$OLD" "(\$1 \" \" \$2) != o" "$AK" > "$TMP"'),
+        contains(
+          r'awk -v o="$OLD" "(\$1 \" \" \$2) == o {n++; next} {print} '
+          r'END {exit n ? 0 : 3}" "$AK" > "$TMP"',
+        ),
       );
+      expect(
+        kHandoffRevokeScript,
+        contains(
+          r'awk -v k="$NEW" "index(\$0, k) && substr(\$1, 1, 1) != \"#\" '
+          r'{f=1} END {exit f ? 0 : 1}" "$TMP"',
+        ),
+      );
+      expect(
+        kHandoffRevokeScript,
+        contains(r'trap "rm -f -- \"\$TMP\"" 0 1 2 15'),
+      );
+    });
+
+    test('revoke refuses a read-only file before making the temp file', () {
+      final s = kHandoffRevokeScript;
+      final writable = s.indexOf(
+        r'[ -w "$AK" ] || { echo "KELOLA_RESULT=not_writable"; exit 14; }',
+      );
+      expect(writable, greaterThan(0));
+      expect(writable, lessThan(s.indexOf('mktemp')));
+      expect(s, contains(r'mv -f "$TMP" "$AK"'));
+      expect(s.contains('cmp'), isFalse);
     });
 
     test('every grep is fixed-string with an end-of-options marker', () {
@@ -76,12 +101,26 @@ void main() {
       }
     });
 
-    test('command builder wraps the constant script in single quotes', () {
-      expect(
-        handoffShCommand(kHandoffRolloutScript),
-        "sh -c '${_golden('handoff_rollout.sh.golden')}' kelola-handoff",
+    test('command is one line that decodes back to the exact script', () {
+      final shape = RegExp(
+        r'''^sh -c 'eval "\$\(printf %s ([A-Za-z0-9+/]+={0,2}) \| base64 -d\)"' kelola-handoff$''',
       );
-      expect(handoffShCommand('true\n'), "sh -c 'true\n' kelola-handoff");
+      for (final name in [
+        'handoff_rollout.sh.golden',
+        'handoff_revoke.sh.golden',
+      ]) {
+        final script = _golden(name);
+        final command = handoffShCommand(script);
+        expect(command.contains('\n'), isFalse, reason: name);
+        expect(command.contains('\r'), isFalse, reason: name);
+        final m = shape.firstMatch(command);
+        expect(m, isNotNull, reason: command);
+        expect(utf8.decode(base64.decode(m!.group(1)!)), script, reason: name);
+      }
+      expect(
+        handoffShCommand('true\n'),
+        """sh -c 'eval "\$(printf %s dHJ1ZQo= | base64 -d)"' kelola-handoff""",
+      );
     });
 
     test('command builder refuses a script with a single quote', () {
@@ -171,9 +210,20 @@ void main() {
         parseRevoke(16, 'KELOLA_RESULT=refused_no_new_key\n'),
         RevokeResult.refusedNoNewKey,
       );
+      expect(
+        parseRevoke(17, 'KELOLA_RESULT=old_key_has_options\n'),
+        RevokeResult.oldKeyHasOptions,
+      );
     });
 
     test('anything else fails', () {
+      expect(
+        parseRevoke(0, 'KELOLA_RESULT=old_key_has_options\n'),
+        RevokeResult.failed,
+      );
+      expect(parseRevoke(17, ''), RevokeResult.failed);
+      expect(parseRevoke(17, 'KELOLA_RESULT=not_present\n'), RevokeResult.failed);
+      expect(parseRevoke(0, 'KELOLA_RESULT=not_writable\n'), RevokeResult.failed);
       expect(parseRevoke(0, ''), RevokeResult.failed);
       expect(parseRevoke(10, ''), RevokeResult.failed);
       expect(parseRevoke(15, ''), RevokeResult.failed);
@@ -207,6 +257,7 @@ void main() {
         'symlink',
         'notWritable',
         'refusedNoNewKey',
+        'oldKeyHasOptions',
         'failed',
       ]);
     });

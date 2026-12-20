@@ -78,6 +78,7 @@ void main() {
     }),
     rec('prefs', VaultRecordKind.pref, {
       'widgetEnabled': true,
+      'appLockTimeoutSec': 987654,
       'tunnelIdleMinutes': 10,
     }),
     rec('llm', VaultRecordKind.pref, {
@@ -128,10 +129,55 @@ void main() {
       '"approvals"',
       '"publicKeySpkiB64"',
       '"trustedKeyFp"',
+      '"appLockTimeoutSec"',
+      '987654',
       'h-gone',
       '"tombstone":true',
     ]) {
       expect(json.contains(banned), isFalse, reason: banned);
+    }
+  });
+
+  test('planted secrets in every record kind never reach the bundle', () {
+    const planted = [
+      'value',
+      'password',
+      'approval',
+      'trustedKeyFp',
+      'appLockTimeoutSec',
+    ];
+    final adversarial = [
+      for (final kind in VaultRecordKind.values)
+        rec('plant-${kind.name}', kind, {
+          'name': 'KEPT_${kind.name}',
+          for (final key in planted) key: 'PLANT_${kind.name}_$key',
+        }),
+    ];
+    final json = jsonEncode(
+      encodeVaultPlaintext(
+        buildHandoffBundle(
+          records: adversarial,
+          deviceId: 'old-device',
+          info: info,
+        ),
+      ),
+    );
+    for (final kind in VaultRecordKind.values) {
+      for (final key in planted) {
+        expect(json.contains('PLANT_${kind.name}_$key'), isFalse,
+            reason: '${kind.name}.$key');
+      }
+    }
+    for (final key in planted) {
+      expect(json.contains('"$key"'), isFalse, reason: key);
+    }
+    // The records themselves survive (only the tombstone kind is dropped).
+    for (final kind in VaultRecordKind.values) {
+      expect(
+        json.contains('KEPT_${kind.name}'),
+        kind != VaultRecordKind.tombstone,
+        reason: kind.name,
+      );
     }
   });
 

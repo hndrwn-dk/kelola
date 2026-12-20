@@ -47,19 +47,21 @@ const List<String> _revokeLines = [
   r'RC=$?',
   r'[ "$RC" -eq 1 ] && { echo "KELOLA_RESULT=not_present"; exit 0; }',
   r'[ "$RC" -eq 0 ] || exit 15',
+  r'[ -w "$AK" ] || { echo "KELOLA_RESULT=not_writable"; exit 14; }',
   r'TMP=$(mktemp "$HOME/.ssh/.kelola-revoke.XXXXXX") || { echo "KELOLA_RESULT=not_writable"; exit 14; }',
-  // Keeps every line whose first two fields are not exactly OLD. The program
-  // is double-quoted for sh, so awk sees: ($1 " " $2) != o
-  r'awk -v o="$OLD" "(\$1 \" \" \$2) != o" "$AK" > "$TMP" || { rm -f "$TMP"; exit 15; }',
-  // Nothing removed: compare with an awk-normalised copy, since awk adds a
-  // final newline the file may lack. A cmp error (exit > 1) fails safe.
-  r'awk 1 "$AK" | cmp -s - "$TMP"',
+  // Removes TMP on every exit path. After a successful mv TMP no longer
+  // exists, so this rm -f is a harmless no-op and never touches $AK.
+  r'trap "rm -f -- \"\$TMP\"" 0 1 2 15',
+  // Drops lines whose first two fields are exactly OLD and counts them; awk
+  // sees: ($1 " " $2) == o {n++; next} {print} END {exit n ? 0 : 3}
+  r'awk -v o="$OLD" "(\$1 \" \" \$2) == o {n++; next} {print} END {exit n ? 0 : 3}" "$AK" > "$TMP"',
   r'RC=$?',
-  r'[ "$RC" -eq 0 ] && { rm -f "$TMP"; echo "KELOLA_RESULT=not_present"; exit 0; }',
-  r'[ "$RC" -eq 1 ] || { rm -f "$TMP"; exit 15; }',
-  // Lockout guard (plan D7): refuse unless the new key is still there.
-  r'grep -qF -- "$NEW" "$TMP" || { rm -f "$TMP"; echo "KELOLA_RESULT=refused_no_new_key"; exit 16; }',
-  r'chmod 600 "$TMP" && mv "$TMP" "$AK" || { rm -f "$TMP"; echo "KELOLA_RESULT=not_writable"; exit 14; }',
+  // grep found OLD, yet no line is exactly OLD: it sits behind options.
+  r'[ "$RC" -eq 3 ] && { echo "KELOLA_RESULT=old_key_has_options"; exit 17; }',
+  r'[ "$RC" -eq 0 ] || exit 15',
+  // Lockout guard (plan D7): NEW must remain on a line that is not a comment.
+  r'awk -v k="$NEW" "index(\$0, k) && substr(\$1, 1, 1) != \"#\" {f=1} END {exit f ? 0 : 1}" "$TMP" || { echo "KELOLA_RESULT=refused_no_new_key"; exit 16; }',
+  r'chmod 600 "$TMP" && mv -f "$TMP" "$AK" || { echo "KELOLA_RESULT=not_writable"; exit 14; }',
   r'command -v restorecon >/dev/null 2>&1 && restorecon -R "$HOME/.ssh" 2>/dev/null',
   r'echo "KELOLA_RESULT=revoked"',
 ];
@@ -71,15 +73,19 @@ final String kHandoffRolloutScript = '${_rolloutLines.join('\n')}\n';
 
 /// Reads the old and the new key part (`type base64`) as two stdin lines and
 /// removes lines whose first two fields equal the old one. Exit codes: 10 no
-/// input, 11 symlink, 14 not writable, 15 failed, 16 new key absent.
+/// input, 11 symlink, 14 not writable, 15 failed, 16 new key absent, 17 old
+/// key present only behind options.
 final String kHandoffRevokeScript = '${_revokeLines.join('\n')}\n';
 
-/// `sh -c '<script>' kelola-handoff`. [script] must not contain `'`.
+/// `sh -c 'eval "$(printf %s <base64> | base64 -d)"' kelola-handoff`: one
+/// line, so a csh/tcsh login shell accepts it too. The base64 alphabet has
+/// no quote and no newline. [script] must not contain `'` either.
 String handoffShCommand(String script) {
   if (script.contains("'")) {
     throw ArgumentError('handoff script must not contain a single quote');
   }
-  return "sh -c '$script' kelola-handoff";
+  final b64 = base64.encode(utf8.encode(script));
+  return 'sh -c \'eval "\$(printf %s $b64 | base64 -d)"\' kelola-handoff';
 }
 
 final RegExp _keyLinePattern = RegExp(
@@ -168,6 +174,7 @@ const Map<String, (RevokeResult, int)> _revokeMarkers = {
   'symlink': (RevokeResult.symlink, 11),
   'not_writable': (RevokeResult.notWritable, 14),
   'refused_no_new_key': (RevokeResult.refusedNoNewKey, 16),
+  'old_key_has_options': (RevokeResult.oldKeyHasOptions, 17),
 };
 
 RevokeResult parseRevoke(int exit, String stdout) {
