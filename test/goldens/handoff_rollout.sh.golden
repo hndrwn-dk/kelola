@@ -1,0 +1,18 @@
+IFS= read -r KEYLINE || exit 10
+[ -n "$KEYLINE" ] || exit 10
+umask 077
+AK="$HOME/.ssh/authorized_keys"
+[ -L "$HOME/.ssh" ] && { echo "KELOLA_RESULT=symlink"; exit 11; }
+[ -L "$AK" ] && { echo "KELOLA_RESULT=symlink"; exit 11; }
+mkdir -p "$HOME/.ssh" || exit 12
+chmod 700 "$HOME/.ssh" 2>/dev/null
+[ -f "$AK" ] || : > "$AK" || exit 13
+if [ -s "$AK" ] && [ "$(tail -c 1 "$AK" | wc -l)" -eq 0 ]; then printf "\n" >> "$AK" || exit 14; fi
+chmod 600 "$AK" 2>/dev/null
+KEYPART=$(printf "%s\n" "$KEYLINE" | cut -d " " -f 1-2)
+if grep -qF -- "$KEYPART" "$AK"; then
+  echo "KELOLA_RESULT=already_present"; exit 0
+fi
+printf "%s\n" "$KEYLINE" >> "$AK" || exit 14
+command -v restorecon >/dev/null 2>&1 && restorecon -R "$HOME/.ssh" 2>/dev/null
+grep -qF -- "$KEYPART" "$AK" && echo "KELOLA_RESULT=added" || exit 15

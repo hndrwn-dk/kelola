@@ -2,3 +2,5 @@
 # keep both LF on every checkout, Windows included.
 *.sh text eol=lf
 test/fixtures/** text eol=lf
+# Golden script files are compared byte for byte: LF everywhere.
+test/goldens/*.golden text eol=lf

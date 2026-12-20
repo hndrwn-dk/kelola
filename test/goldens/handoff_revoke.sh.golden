@@ -1,0 +1,22 @@
+IFS= read -r OLD || exit 10
+IFS= read -r NEW || exit 10
+[ -n "$OLD" ] && [ -n "$NEW" ] || exit 10
+umask 077
+AK="$HOME/.ssh/authorized_keys"
+[ -L "$HOME/.ssh" ] && { echo "KELOLA_RESULT=symlink"; exit 11; }
+[ -L "$AK" ] && { echo "KELOLA_RESULT=symlink"; exit 11; }
+[ -f "$AK" ] || { echo "KELOLA_RESULT=not_present"; exit 0; }
+grep -qF -- "$OLD" "$AK"
+RC=$?
+[ "$RC" -eq 1 ] && { echo "KELOLA_RESULT=not_present"; exit 0; }
+[ "$RC" -eq 0 ] || exit 15
+TMP=$(mktemp "$HOME/.ssh/.kelola-revoke.XXXXXX") || { echo "KELOLA_RESULT=not_writable"; exit 14; }
+awk -v o="$OLD" "(\$1 \" \" \$2) != o" "$AK" > "$TMP" || { rm -f "$TMP"; exit 15; }
+awk 1 "$AK" | cmp -s - "$TMP"
+RC=$?
+[ "$RC" -eq 0 ] && { rm -f "$TMP"; echo "KELOLA_RESULT=not_present"; exit 0; }
+[ "$RC" -eq 1 ] || { rm -f "$TMP"; exit 15; }
+grep -qF -- "$NEW" "$TMP" || { rm -f "$TMP"; echo "KELOLA_RESULT=refused_no_new_key"; exit 16; }
+chmod 600 "$TMP" && mv "$TMP" "$AK" || { rm -f "$TMP"; echo "KELOLA_RESULT=not_writable"; exit 14; }
+command -v restorecon >/dev/null 2>&1 && restorecon -R "$HOME/.ssh" 2>/dev/null
+echo "KELOLA_RESULT=revoked"
