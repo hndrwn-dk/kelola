@@ -91,6 +91,8 @@ VaultBackupInfo vaultBackupInfo(VaultPlaintext plain) {
 /// One line for each way opening a backup can fail.
 String vaultOpenErrorCopy(Object error) {
   return switch (error) {
+    VaultFileIsHandoff() =>
+      'This is a phone setup file. Open it from Set up from my old phone.',
     VaultVersionUnsupported() => 'Update Kelola to open this backup.',
     VaultPassphraseException() => 'Wrong passphrase, or the file was changed.',
     VaultFileDamaged() => 'This file is not a Kelola backup, or it is damaged.',

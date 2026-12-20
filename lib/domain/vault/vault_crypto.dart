@@ -23,6 +23,13 @@ class VaultFileDamaged implements Exception {
   String toString() => 'Vault file is damaged: $reason';
 }
 
+/// A handoff file (`format: kelola-envelope`) given to the passphrase opener.
+/// It opens only from Set up from my old phone.
+class VaultFileIsHandoff implements Exception {
+  @override
+  String toString() => 'This is a phone setup file, not a vault blob';
+}
+
 class VaultKdfParams {
   const VaultKdfParams({
     required this.memoryKib,
@@ -93,7 +100,8 @@ Future<String> sealVault(
 
 /// Opens a blob from [sealVault], from this build or any earlier one.
 ///
-/// Throws [VaultVersionUnsupported] for a newer schema, [VaultFileDamaged]
+/// Throws [VaultFileIsHandoff] for a handoff file,
+/// [VaultVersionUnsupported] for a newer schema, [VaultFileDamaged]
 /// for a blob that is not well formed or asks for an out-of-bounds KDF, and
 /// [VaultPassphraseException] when decryption fails.
 Future<VaultPlaintext> openVault(String blob, String passphrase) async {
@@ -153,6 +161,9 @@ _VaultHeader _parseHeader(String blob) {
     throw VaultFileDamaged('not an object');
   }
   final header = Map<String, Object?>.from(decoded);
+  if (header['format'] == 'kelola-envelope') {
+    throw VaultFileIsHandoff();
+  }
   final version = header['vaultSchemaVersion'] ?? 0;
   if (version is! int) {
     throw VaultFileDamaged('vaultSchemaVersion is not a number');
