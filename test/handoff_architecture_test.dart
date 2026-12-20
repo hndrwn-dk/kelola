@@ -14,8 +14,7 @@ void main() {
   final lib = p.join(root, 'lib');
 
   /// Path relative to the repo root, with '/' separators on every OS.
-  String rel(String path) =>
-      p.relative(path, from: root).replaceAll(r'\', '/');
+  String rel(String path) => p.relative(path, from: root).replaceAll(r'\', '/');
 
   List<File> dartFiles(String underLib) {
     final dir = Directory(p.join(lib, underLib));
@@ -87,8 +86,11 @@ void main() {
   test('fleet code has no import path to handoff', () {
     final fleetFiles = allLibFiles()
         .map((f) => rel(f.path))
-        .where((path) =>
-            path.contains('/fleet/') || p.posix.basename(path).startsWith('fleet_'))
+        .where(
+          (path) =>
+              path.contains('/fleet/') ||
+              p.posix.basename(path).startsWith('fleet_'),
+        )
         .toList();
     expect(fleetFiles, isNotEmpty);
     final hits = <String>[];
@@ -167,7 +169,20 @@ void main() {
         .readAsStringSync();
     final start = RegExp(r'void\s+assertFleetReadOnly\s*\(').firstMatch(src);
     expect(start, isNotNull);
-    final open = src.indexOf('{', start!.end);
+    // Skip the parameter list (it holds the named-parameter braces) by
+    // paren depth, so the body brace is the first '{' after its closing ')'.
+    var parens = 1;
+    var i0 = start!.end;
+    while (i0 < src.length && parens > 0) {
+      if (src[i0] == '(') {
+        parens++;
+      } else if (src[i0] == ')') {
+        parens--;
+      }
+      i0++;
+    }
+    final open = src.indexOf('{', i0);
+    expect(open, greaterThan(0));
     var depth = 0;
     var end = open;
     for (var i = open; i < src.length; i++) {
@@ -181,7 +196,14 @@ void main() {
         }
       }
     }
-    final body = src.substring(start.start, end).replaceAll(RegExp(r'\s+'), ' ');
+    final body = src
+        .substring(start.start, end)
+        .replaceAll(RegExp(r'\s+'), ' ');
+    expect(
+      body,
+      allOf(contains('FleetReadOnlyViolation'), contains('RiskLevel.read')),
+      reason: 'the slice must cover the body, not only the signature',
+    );
     expect(
       sha256.convert(utf8.encode(body)).toString(),
       _assertFleetReadOnlyHash,
@@ -191,4 +213,5 @@ void main() {
 }
 
 /// SHA-256 of the whitespace-normalised `assertFleetReadOnly` function on main.
-const _assertFleetReadOnlyHash = '0f3c0536a3a7dd60aebf9967f2ec6226cc3917bfe00823d410eec61d8fa5a67b';
+const _assertFleetReadOnlyHash =
+    '3afb8e38315e5ca27c35696e492def16ec32325a673e1bfe3348b4bb2735ffbf';
