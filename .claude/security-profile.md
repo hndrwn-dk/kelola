@@ -14,6 +14,7 @@
   - Shell command strings built from user input, hostnames, paths, or server output (command injection)
   - Hardware-backed key handling (StrongBox) and any software-key fallback
   - Device key presence (M60.1): a runtime-only check over the signer channel (`keyExists`, `keyPresence`) finds key aliases that are missing or invalidated by a biometric change; the session pool refuses key-only opens for them before dialing (including jump hosts), and `ensureKey` never silently replaces a key hosts already trust. Nothing about presence is stored. The native channel method set and the public-key-only export are pinned by an architecture test
+  - Vault backup file (M60.3, free): a passphrase-sealed blob (Argon2id + AES-256-GCM, schema 1) saved and opened only through the system file picker; an opened file is untrusted input. Its KDF parameters are bounds-checked before deriving (memory ≤ 256 MiB, iterations ≤ 10, parallelism ≤ 16), header fields and sizes are validated, and a preview comes before any change. Merge never deletes; Replace needs the typed-word sheet plus a fresh presence prompt. An import never replaces a host-key pin and never turns on agent forwarding. The file holds snippet bodies but never env values, LLM keys, endpoint approvals or private keys; it carries only a fingerprint of the device public key
   - LLM redaction path and AssistPreviewGate local/public endpoint classification (must not trust provider type alone)
   - Fleet mode: commands fanned out to many hosts
   - Kubernetes / OpenShift features: kubeconfig and token handling

@@ -9,6 +9,7 @@ import 'package:kelola/domain/host_env/host_env.dart';
 import 'package:kelola/domain/snippets/snippet.dart';
 import 'package:kelola/domain/tunnels/tunnel_target.dart';
 import 'package:kelola/domain/vault/vault.dart';
+import 'package:kelola/domain/vault/vault_backup.dart';
 import 'package:uuid/uuid.dart';
 
 class VaultStore {
@@ -64,8 +65,41 @@ class VaultStore {
 
   Future<VaultPlaintext> snapshot() async {
     final device = await deviceId();
-    final secrets = await includeSecrets();
-    final records = <VaultRecord>[
+    return packVaultRecords(
+      records: await _allRecords(device),
+      deviceId: device,
+      includeSecrets: await includeSecrets(),
+    );
+  }
+
+  /// M60.3: what the backup file holds. Same records as [snapshot], plus
+  /// snippet bodies (env values stay out) and export metadata.
+  Future<VaultPlaintext> backupSnapshot({
+    required String appVersion,
+    DateTime? now,
+  }) async {
+    final device = await deviceId();
+    final plain = packVaultRecords(
+      records: await _allRecords(device),
+      deviceId: device,
+      includeSecrets: await includeSecrets(),
+      keep: kBackupKeepKeys,
+    );
+    return withBackupMetadata(
+      plain,
+      exportedAt: (now ?? DateTime.now()).toUtc(),
+      appVersion: appVersion,
+      exporterKeyFingerprint: await keyFingerprint(),
+    );
+  }
+
+  /// Fingerprint of this phone's public key, from the stored public half.
+  Future<String?> keyFingerprint() async {
+    return vaultKeyFingerprint((await _settings())?.publicKeySpkiB64);
+  }
+
+  Future<List<VaultRecord>> _allRecords(String device) async {
+    return [
       ...await _hostRecords(device),
       ...await _snippetRecords(device),
       ...await _tagRecords(device),
@@ -75,11 +109,18 @@ class VaultStore {
       ...await _envRecords(device),
       ...await _tombstoneRecords(),
     ];
-    return packVaultRecords(
-      records: records,
-      deviceId: device,
-      includeSecrets: secrets,
-    );
+  }
+
+  /// Applies a backup import plan in one transaction.
+  Future<void> applyPlan(VaultImportPlan plan) async {
+    await _db.transaction(() async {
+      for (final record in plan.upserts) {
+        await _upsert(record);
+      }
+      for (final record in plan.deletes) {
+        await _delete(record);
+      }
+    });
   }
 
   Future<void> apply(VaultDiff diff) async {
@@ -366,7 +407,12 @@ class VaultStore {
     );
   }
 
+  /// A host already on this phone keeps its `createdAt` and agent-forward
+  /// choice; a new one arrives with agent forwarding off.
   Future<void> _upsertHost(VaultRecord record) async {
+    final existing = await (_db.select(_db.hosts)
+          ..where((t) => t.id.equals(record.id)))
+        .getSingleOrNull();
     final now = DateTime.now().toUtc();
     await _db.into(_db.hosts).insertOnConflictUpdate(
       HostsCompanion.insert(
@@ -383,9 +429,9 @@ class VaultStore {
         sudoNeedsPassword: Value(
           record.payload['sudoNeedsPassword'] as bool? ?? false,
         ),
-        agentForward: const Value(false),
+        agentForward: Value(existing?.agentForward ?? false),
         sshCertificate: Value(record.payload['sshCertificate'] as String?),
-        createdAt: now,
+        createdAt: existing?.createdAt ?? now,
         updatedAt: Value(record.updatedAt),
       ),
     );

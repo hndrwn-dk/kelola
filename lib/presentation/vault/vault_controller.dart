@@ -7,6 +7,7 @@ import 'package:kelola/domain/entitlement/entitlement.dart';
 import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/data/vault/vault_sftp_probes.dart';
 import 'package:kelola/domain/vault/vault.dart';
+import 'package:kelola/domain/vault/vault_backup.dart';
 import 'package:kelola/domain/vault/vault_crypto.dart';
 import 'package:kelola/domain/vault/vault_transport.dart';
 import 'package:kelola/presentation/host_session.dart';
@@ -37,6 +38,37 @@ class VaultController {
   }
 
   Future<void> applyImport(VaultDiff diff) => store.apply(diff);
+
+  /// M60.3: seals the backup file (free on every build).
+  Future<String> exportBackupFile(
+    String passphrase, {
+    required String appVersion,
+    DateTime? now,
+  }) async {
+    return sealVault(
+      await store.backupSnapshot(appVersion: appVersion, now: now),
+      passphrase,
+    );
+  }
+
+  Future<VaultPlaintext> openBackup(String blob, String passphrase) =>
+      openVault(blob, passphrase);
+
+  Future<VaultImportPlan> planBackupImport(
+    VaultPlaintext backup,
+    VaultImportMode mode,
+  ) async {
+    return planVaultImport(
+      local: await store.localRecords(),
+      incoming: backup.records,
+      mode: mode,
+      now: DateTime.now().toUtc(),
+    );
+  }
+
+  Future<void> applyBackupImport(VaultImportPlan plan) => store.applyPlan(plan);
+
+  Future<String?> keyFingerprint() => store.keyFingerprint();
 
   Future<void> pushRemote({
     required Host host,

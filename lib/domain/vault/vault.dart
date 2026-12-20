@@ -48,13 +48,14 @@ class VaultRecord {
   final bool tombstone;
 
   VaultRecord copyWith({
+    String? id,
     DateTime? updatedAt,
     String? deviceId,
     Map<String, Object?>? payload,
     bool? tombstone,
   }) {
     return VaultRecord(
-      id: id,
+      id: id ?? this.id,
       kind: kind,
       updatedAt: updatedAt ?? this.updatedAt,
       deviceId: deviceId ?? this.deviceId,
@@ -151,11 +152,15 @@ Map<String, Object?> encodeVaultPlaintext(VaultPlaintext plain) {
   };
 }
 
+/// Strips [kVaultSecretKeys] from every payload unless [includeSecrets].
+/// Keys in [keep] stay even then: the file backup keeps snippet `template`
+/// bodies (M60.3 decision A) while env values stay out.
 VaultPlaintext packVaultRecords({
   required List<VaultRecord> records,
   required String deviceId,
   required bool includeSecrets,
   Map<String, Object?> extras = const {},
+  Set<String> keep = const {},
 }) {
   return VaultPlaintext(
     deviceId: deviceId,
@@ -168,7 +173,9 @@ VaultPlaintext packVaultRecords({
               ? record.payload
               : {
                   for (final entry in record.payload.entries)
-                    if (!kVaultSecretKeys.contains(entry.key)) entry.key: entry.value,
+                    if (!kVaultSecretKeys.contains(entry.key) ||
+                        keep.contains(entry.key))
+                      entry.key: entry.value,
                 },
         ),
     ],
