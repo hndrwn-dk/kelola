@@ -106,15 +106,15 @@ void main() {
 
     test('handoffFileCode vector', () {
       // headerBytes = ASCII {"kind":"handoff"} (18 bytes, written out below).
-      // Independent cross-check in Git Bash (coreutils); it prints 5H4SITLN,
-      // the code without its dash:
-      //   { printf 'kelola-handoff-file-v1'; printf '%s' '{"kind":"handoff"}'; } | sha256sum | cut -d' ' -f1 | xxd -r -p | base32 | cut -c1-8
+      // Independent cross-check in Git Bash (coreutils), run 22 Dec 2026; it
+      // prints 5H4SITLNRFEDFXMQ, the code without its dashes:
+      //   { printf 'kelola-handoff-file-v1'; printf '%s' '{"kind":"handoff"}'; } | sha256sum | cut -d' ' -f1 | xxd -r -p | base32 | cut -c1-16
       final header = Uint8List.fromList([
         0x7b, 0x22, 0x6b, 0x69, 0x6e, 0x64, 0x22, 0x3a, 0x22, //
         0x68, 0x61, 0x6e, 0x64, 0x6f, 0x66, 0x66, 0x22, 0x7d,
       ]);
       expect(utf8.decode(header), '{"kind":"handoff"}');
-      expect(handoffFileCode(header), '5H4S-ITLN');
+      expect(handoffFileCode(header), '5H4S-ITLN-RFED-FXMQ');
     });
   });
 
@@ -217,7 +217,7 @@ void main() {
       // The exposed bytes are the exact AAD carried in the file.
       expect(s.headerBytes, b64url(o['header']! as String));
       expect(s.fileCode, handoffFileCode(s.headerBytes));
-      expect(s.fileCode, matches(RegExp(r'^[A-Z2-7]{4}-[A-Z2-7]{4}$')));
+      expect(s.fileCode, matches(RegExp(r'^([A-Z2-7]{4}-){3}[A-Z2-7]{4}$')));
       final opened = await openHandoff(s.file, newEph: newEph, n: n);
       expect(opened.headerBytes, s.headerBytes);
       expect(opened.fileCode, s.fileCode);

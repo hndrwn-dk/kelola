@@ -362,7 +362,7 @@ void main() {
 
     test('the controller refuses the rollout before Codes match', () async {
       final run = newRun();
-      expect(run.accept(qrText), isNull);
+      expect(run.accept(qrText, via: HandoffQrInput.camera), isNull);
       final runner = RolloutRunner(pool: pool, log: HandoffEventLog(db));
       final host = Host(
         id: 'h1',
@@ -396,7 +396,7 @@ void main() {
     test('Codes match must name the code of the scanned QR', () {
       final run = newRun();
       expect(() => run.confirmCodesMatch('AAAA-AAAA'), throwsStateError);
-      expect(run.accept(qrText), isNull);
+      expect(run.accept(qrText, via: HandoffQrInput.camera), isNull);
       expect(() => run.confirmCodesMatch('AAAA-AAAA'), throwsStateError);
       expect(run.codesMatched, isFalse);
       run.confirmCodesMatch(run.scanned!.code);
@@ -434,7 +434,7 @@ void main() {
         now: () => now,
         log: _BrokenLog(db),
       );
-      expect(run.accept(qrText), isNull);
+      expect(run.accept(qrText, via: HandoffQrInput.camera), isNull);
       await run.rejectCodes();
       expect(run.scanned, isNull);
       expect(printed, hasLength(1));
@@ -442,11 +442,78 @@ void main() {
       expect(printed.single, isNot(contains(_newFp)));
     });
 
+    test('a camera scan confirms with the 8-character code only', () {
+      final run = newRun();
+      expect(run.accept(qrText, via: HandoffQrInput.camera), isNull);
+      final s = run.scanned!;
+      expect(s.pasted, isFalse);
+      expect(s.compareCode, s.code);
+      expect(s.code, matches(RegExp(r'^[A-Z2-7]{4}-[A-Z2-7]{4}$')));
+      expect(() => run.confirmCodesMatch(s.extendedCode), throwsStateError);
+      expect(run.codesMatched, isFalse);
+      run.confirmCodesMatch(s.code);
+      expect(run.codesMatched, isTrue);
+    });
+
+    test('pasted text refuses the 8-character code', () async {
+      final run = newRun();
+      expect(run.accept(qrText, via: HandoffQrInput.paste), isNull);
+      final s = run.scanned!;
+      expect(s.pasted, isTrue);
+      expect(() => run.confirmCodesMatch(s.code), throwsStateError);
+      expect(run.codesMatched, isFalse);
+      expect(run.requireConfirmed, throwsStateError);
+      final runner = RolloutRunner(pool: pool, log: HandoffEventLog(db));
+      final host = Host(
+        id: 'h1',
+        alias: 'web',
+        address: '10.0.0.1',
+        port: 22,
+        username: 'ops',
+        keyAlias: 'kelola-user',
+      );
+      expect(() => run.startRollout(runner, [host]), throwsStateError);
+      expect(pool.calls, isEmpty);
+    });
+
+    test('pasted text confirms with the 16-character code', () async {
+      final run = newRun();
+      expect(run.accept(qrText, via: HandoffQrInput.paste), isNull);
+      final s = run.scanned!;
+      expect(
+        s.extendedCode,
+        handoffExtendedVerificationCode(_newBlob, session.ephPublic, session.n),
+      );
+      expect(s.compareCode, s.extendedCode);
+      run.confirmCodesMatch(s.extendedCode);
+      expect(run.codesMatched, isTrue);
+      final runner = RolloutRunner(pool: pool, log: HandoffEventLog(db));
+      final host = Host(
+        id: 'h1',
+        alias: 'web',
+        address: '10.0.0.1',
+        port: 22,
+        username: 'ops',
+        keyAlias: 'kelola-user',
+      );
+      await run.startRollout(runner, [host]).toList();
+      expect(pool.calls, ['web']);
+    });
+
+    test('a pasted QR after a camera scan needs the long code', () {
+      final run = newRun();
+      expect(run.accept(qrText, via: HandoffQrInput.camera), isNull);
+      run.confirmCodesMatch(run.scanned!.code);
+      expect(run.accept(qrText, via: HandoffQrInput.paste), isNull);
+      expect(run.codesMatched, isFalse);
+      expect(() => run.confirmCodesMatch(run.scanned!.code), throwsStateError);
+    });
+
     test('a new QR drops an earlier Codes match', () {
       final run = newRun();
-      expect(run.accept(qrText), isNull);
+      expect(run.accept(qrText, via: HandoffQrInput.camera), isNull);
       run.confirmCodesMatch(run.scanned!.code);
-      expect(run.accept(qrText), isNull);
+      expect(run.accept(qrText, via: HandoffQrInput.camera), isNull);
       expect(run.codesMatched, isFalse);
       expect(run.requireConfirmed, throwsStateError);
     });
@@ -455,7 +522,7 @@ void main() {
       tester,
     ) async {
       final run = newRun();
-      expect(run.accept(qrText), isNull);
+      expect(run.accept(qrText, via: HandoffQrInput.camera), isNull);
       await addHost(tester, 'web');
       await pumpApp(
         tester,
@@ -527,6 +594,50 @@ void main() {
       await tester.tap(find.text('Check'));
       await tester.pump();
       expect(find.text('Codes match'), findsOneWidget);
+    });
+
+    testWidgets('pasted text shows the 16-character code to compare', (
+      tester,
+    ) async {
+      await pumpApp(tester, const OldPhoneScanScreen());
+      await tester.tap(find.text('Paste the QR text'));
+      await tester.pump();
+      await tester.enterText(find.byType(TextField), qrText);
+      await tester.tap(find.text('Check'));
+      await tester.pump();
+      final long = handoffExtendedVerificationCode(
+        _newBlob,
+        session.ephPublic,
+        session.n,
+      );
+      final short = handoffVerificationCode(
+        _newBlob,
+        session.ephPublic,
+        session.n,
+      );
+      expect(find.text(long), findsOneWidget);
+      expect(find.text(short), findsNothing);
+      expect(find.text('CODE FOR PASTED TEXT'), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.text(long)).style?.fontFamily,
+        KelolaType.mono(color: Colors.white).fontFamily,
+      );
+      await tester.tap(find.text('Codes match'));
+      await settle(tester);
+      expect(find.text('Choose hosts'), findsOneWidget);
+    });
+
+    testWidgets('a camera scan shows the 8-character code only', (
+      tester,
+    ) async {
+      await scanToCompare(tester);
+      final long = handoffExtendedVerificationCode(
+        _newBlob,
+        session.ephPublic,
+        session.n,
+      );
+      expect(find.text(long), findsNothing);
+      expect(find.text('CODE FOR PASTED TEXT'), findsNothing);
     });
   });
 

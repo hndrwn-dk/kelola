@@ -35,6 +35,7 @@ class NewPhoneQr {
     required this.session,
     required this.qr,
     required this.code,
+    required this.extendedCode,
     required this.builtAt,
   });
 
@@ -45,6 +46,9 @@ class NewPhoneQr {
 
   /// `XXXX-XXXX`, the same code the old phone shows after scanning.
   final String code;
+
+  /// `XXXX-XXXX-XXXX-XXXX`, the code the old phone shows for pasted text.
+  final String extendedCode;
   final DateTime builtAt;
 }
 
@@ -67,6 +71,11 @@ NewPhoneQr buildNewPhoneQr({
     session: session,
     qr: encodeHandoffQr(payload),
     code: handoffVerificationCode(publicBlob, session.ephPublic, session.n),
+    extendedCode: handoffExtendedVerificationCode(
+      publicBlob,
+      session.ephPublic,
+      session.n,
+    ),
     builtAt: now,
   );
 }

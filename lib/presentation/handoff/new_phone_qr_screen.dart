@@ -241,7 +241,27 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 6),
+            Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                Text(
+                  'For pasted text',
+                  style: KelolaType.body(color: c.dim, size: 12),
+                ),
+                Text(
+                  qr.extendedCode,
+                  style: KelolaType.mono(
+                    color: c.muted,
+                    size: 15,
+                    letterSpacing: 1,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
             Text(
               'Waiting for your old phone',
               style: KelolaType.display(color: c.text, size: 16),

@@ -47,8 +47,9 @@ void main() {
     String backend = 'tee',
     EnrollmentController Function()? enrollment,
   }) async {
-    // A phone-sized view, so the whole screen is built.
-    tester.view.physicalSize = const Size(1080, 2400);
+    // A phone-sized view (1080 x 2640, a tall phone), so the whole screen
+    // is built and on screen.
+    tester.view.physicalSize = const Size(1080, 2640);
     tester.view.devicePixelRatio = 2.625;
     addTearDown(tester.view.reset);
     final db = KelolaDatabase.memory();
@@ -111,6 +112,34 @@ void main() {
     expect(find.text('Copy as text'), findsOneWidget);
     // Countdown to the 60 min expiry.
     expect(find.textContaining('60:00'), findsOneWidget);
+  });
+
+  testWidgets('shows the extended code for pasted text below the code', (
+    tester,
+  ) async {
+    await pumpScreen(tester);
+    final s = (await store.current())!;
+    final code = handoffVerificationCode(_ownBlob, s.ephPublic, s.n);
+    final extended = handoffExtendedVerificationCode(
+      _ownBlob,
+      s.ephPublic,
+      s.n,
+    );
+    expect(extended, matches(RegExp(r'^([A-Z2-7]{4}-){3}[A-Z2-7]{4}$')));
+    expect(extended, startsWith(code));
+    expect(find.text('For pasted text'), findsOneWidget);
+    final codeText = tester.widget<Text>(find.text(code));
+    final extendedText = tester.widget<Text>(find.text(extended));
+    expect(extendedText.style?.fontFamily, 'IBMPlexMono');
+    expect(
+      extendedText.style!.fontSize!,
+      lessThan(codeText.style!.fontSize!),
+    );
+    // Below the headline code.
+    expect(
+      tester.getTopLeft(find.text(extended)).dy,
+      greaterThan(tester.getTopLeft(find.text(code)).dy),
+    );
   });
 
   testWidgets('Copy as text gives the QR string, which the old phone parses', (

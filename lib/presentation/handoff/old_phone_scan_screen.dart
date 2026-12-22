@@ -78,12 +78,16 @@ class _OldPhoneScanScreenState extends ConsumerState<OldPhoneScanScreen> {
     }
   }
 
-  void _onText(String raw) {
+  void _onScan(String raw) => _onText(raw, HandoffQrInput.camera);
+
+  void _onPaste(String raw) => _onText(raw, HandoffQrInput.paste);
+
+  void _onText(String raw, HandoffQrInput via) {
     final run = _run;
     if (run == null || run.scanned != null) {
       return;
     }
-    final error = run.accept(raw);
+    final error = run.accept(raw, via: via);
     setState(() {
       _error = error;
       _note = null;
@@ -116,7 +120,7 @@ class _OldPhoneScanScreenState extends ConsumerState<OldPhoneScanScreen> {
     }
     _pushing = true;
     try {
-      run.confirmCodesMatch(scanned.code);
+      run.confirmCodesMatch(scanned.compareCode);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => HandoffHostSelectScreen(run: run, ownBlob: blob),
@@ -175,7 +179,7 @@ class _OldPhoneScanScreenState extends ConsumerState<OldPhoneScanScreen> {
                       .read(handoffQrSourceProvider)
                       .build(
                         context,
-                        onText: _onText,
+                        onText: _onScan,
                         onUnavailable: _cameraUnavailable,
                       ),
                 ),
@@ -203,12 +207,12 @@ class _OldPhoneScanScreenState extends ConsumerState<OldPhoneScanScreen> {
                 mono: true,
                 hint: 'kelola-handoff:…',
                 textInputAction: TextInputAction.done,
-                onSubmitted: _onText,
+                onSubmitted: _onPaste,
               ),
               const SizedBox(height: 10),
               KelolaPrimaryButton(
                 label: 'Check',
-                onTap: () => _onText(_paste.text),
+                onTap: () => _onPaste(_paste.text),
               ),
             ],
           ],
@@ -233,19 +237,23 @@ class _OldPhoneScanScreenState extends ConsumerState<OldPhoneScanScreen> {
       ),
       const SizedBox(height: 6),
       Text(
-        'The new phone shows a code under its QR. It must be the same as '
-        'this one.',
+        s.pasted
+            ? 'You pasted the QR text, so check the long code. The new phone '
+                  'shows it under its QR, labelled For pasted text. All 16 '
+                  'characters must be the same as these.'
+            : 'The new phone shows a code under its QR. It must be the same '
+                  'as this one.',
         style: KelolaType.body(color: c.muted, size: 13),
       ),
       const SizedBox(height: 14),
-      const SectionSlab('Code'),
+      SectionSlab(s.pasted ? 'Code for pasted text' : 'Code'),
       const SizedBox(height: 4),
       Center(
         child: Text(
-          s.code,
+          s.compareCode,
           style: KelolaType.mono(
             color: c.text,
-            size: 30,
+            size: s.pasted ? 22 : 30,
             weight: FontWeight.w500,
             letterSpacing: 2,
           ),

@@ -253,12 +253,14 @@ class _HandoffRolloutScreenState extends ConsumerState<HandoffRolloutScreen> {
                       style: KelolaType.body(color: c.muted, size: 13),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      _fileCode!,
-                      style: KelolaType.mono(
-                        color: c.text,
-                        size: 16,
-                        weight: FontWeight.w600,
+                    Flexible(
+                      child: Text(
+                        _fileCode!,
+                        style: KelolaType.mono(
+                          color: c.text,
+                          size: 16,
+                          weight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],

@@ -38,6 +38,15 @@ String handoffQrErrorCopy(HandoffQrError error) {
   };
 }
 
+/// How the setup QR reached the old phone.
+enum HandoffQrInput {
+  /// Read from the new phone's screen by the camera.
+  camera,
+
+  /// Pasted as text (sent over from the new phone's Copy as text).
+  paste,
+}
+
 /// What the old phone learned from a valid QR.
 class ScannedHandoff {
   ScannedHandoff._({
@@ -45,15 +54,19 @@ class ScannedHandoff {
     required this.keyBlob,
     required this.fingerprint,
     required this.code,
+    required this.extendedCode,
+    required this.input,
   });
 
-  factory ScannedHandoff.from(HandoffPayload payload) {
+  factory ScannedHandoff.from(HandoffPayload payload, HandoffQrInput input) {
     final blob = parseSshPublicKey(payload.pk);
     return ScannedHandoff._(
       payload: payload,
       keyBlob: blob,
       fingerprint: OpensshEcdsaP256.fingerprintSha256(blob),
       code: handoffVerificationCode(blob, payload.x, payload.n),
+      extendedCode: handoffExtendedVerificationCode(blob, payload.x, payload.n),
+      input: input,
     );
   }
 
@@ -65,6 +78,18 @@ class ScannedHandoff {
 
   /// `XXXX-XXXX`, computed here from the scanned key, `x` and `n`.
   final String code;
+
+  /// `XXXX-XXXX-XXXX-XXXX`, the longer code from the same hash.
+  final String extendedCode;
+
+  /// Camera or paste.
+  final HandoffQrInput input;
+
+  bool get pasted => input == HandoffQrInput.paste;
+
+  /// The code the user compares with the new phone: the longer code for
+  /// pasted text, the short code for a camera scan.
+  String get compareCode => pasted ? extendedCode : code;
 
   String get label => payload.label;
 }
@@ -108,7 +133,9 @@ class OldPhoneHandoff {
   /// Checks a scanned or pasted QR string (trimmed first). Returns null when
   /// it is valid (the payload is then held for the code compare), or the
   /// copy to show. A new QR drops any earlier one and its code confirmation.
-  String? accept(String raw) {
+  /// [via] says whether it came from the camera or was pasted; pasted text
+  /// must be confirmed with the longer code.
+  String? accept(String raw, {required HandoffQrInput via}) {
     _scanned = null;
     _codesMatched = false;
     try {
@@ -117,7 +144,7 @@ class OldPhoneHandoff {
         now: _now(),
         ownPkKeyPart: _ownKeyPart,
       );
-      _scanned = ScannedHandoff.from(payload);
+      _scanned = ScannedHandoff.from(payload, via);
       return null;
     } on HandoffQrRejected catch (e) {
       return handoffQrErrorCopy(e.error);
@@ -128,13 +155,14 @@ class OldPhoneHandoff {
 
   /// The user tapped Codes match on the screen that showed [code]. A code
   /// from any other payload is refused, so a stale screen cannot confirm a
-  /// QR scanned after it.
+  /// QR scanned after it. Pasted text needs the longer code
+  /// ([ScannedHandoff.extendedCode]); the short code is refused for it.
   void confirmCodesMatch(String code) {
     final s = _scanned;
     if (s == null) {
       throw StateError('No setup QR to confirm');
     }
-    if (code != s.code) {
+    if (code != s.compareCode) {
       throw StateError('The confirmed code is not the scanned one');
     }
     _codesMatched = true;

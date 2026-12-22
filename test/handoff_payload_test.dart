@@ -233,4 +233,19 @@ void main() {
     expect(n.length, 16);
     expect(handoffVerificationCode(pkBlob, x, n), 'ESDI-JWWP');
   });
+
+  test('extended verification code vector', () {
+    // Same inputs as the verification code vector. Independent cross-check,
+    // run 22 Dec 2026 in Git Bash (coreutils); it prints ESDIJWWPR64IOVD4,
+    // the extended code without its dashes:
+    //   { printf 'kelola-handoff-v1blob'; head -c 32 /dev/zero | tr '\0' '\021'; head -c 16 /dev/zero | tr '\0' '\042'; } | sha256sum | cut -d' ' -f1 | xxd -r -p | base32 | cut -c1-16
+    final pkBlob = Uint8List.fromList([0x62, 0x6c, 0x6f, 0x62]);
+    final x = Uint8List.fromList(List.filled(32, 0x11));
+    final n = Uint8List.fromList(List.filled(16, 0x22));
+    final extended = handoffExtendedVerificationCode(pkBlob, x, n);
+    expect(extended, 'ESDI-JWWP-R64I-OVD4');
+    expect(extended, matches(RegExp(r'^([A-Z2-7]{4}-){3}[A-Z2-7]{4}$')));
+    // The headline code is the extended code's first two groups.
+    expect(extended.substring(0, 9), handoffVerificationCode(pkBlob, x, n));
+  });
 }
