@@ -205,6 +205,28 @@ class R {
     expect(hits, isEmpty, reason: hits.join('\n'));
   });
 
+  test('no lib code passes the test-only sealHandoff overrides', () {
+    final hits = <String>[];
+    for (final f in allLibFiles()) {
+      final path = rel(f.path);
+      hits.addAll(sealOverrideHits(path, f.readAsStringSync()));
+    }
+    expect(hits, isEmpty, reason: hits.join('\n'));
+    expect(
+      sealOverrideHits('x.dart', 'f() => sealHandoff(bundle: b, iv: v);'),
+      isNotEmpty,
+    );
+    expect(
+      sealOverrideHits(
+          'x.dart', 'f() => sealHandoff(\n  bundle: b,\n  oldEph: k,\n);'),
+      isNotEmpty,
+    );
+    expect(
+      sealOverrideHits('x.dart', 'f() => sealHandoff(bundle: g(a, b), n: n);'),
+      isEmpty,
+    );
+  });
+
   test('assertFleetReadOnly is untouched', () {
     final src = File(p.join(lib, 'domain', 'fleet', 'fleet_gate.dart'))
         .readAsStringSync();
@@ -309,6 +331,35 @@ List<String> poolAllowlistHits(String path, String source) {
       .allMatches(src)) {
     if (m[1] != 'execute') {
       hits.add('$path: ${m[0]}');
+    }
+  }
+  return hits;
+}
+
+/// Calls to `sealHandoff(` in [source] whose argument list names `oldEph:`
+/// or `iv:`, the two parameters kept for tests. The declaration in
+/// handoff_envelope.dart (`Future<String> sealHandoff({`) is not a call.
+List<String> sealOverrideHits(String path, String source) {
+  final hits = <String>[];
+  for (final m in RegExp(r'\bsealHandoff\s*\(').allMatches(source)) {
+    final before = source.substring(0, m.start);
+    if (RegExp(r'Future<String>\s*$').hasMatch(before)) {
+      continue;
+    }
+    var depth = 1;
+    var i = m.end;
+    while (i < source.length && depth > 0) {
+      final ch = source[i];
+      if (ch == '(') {
+        depth++;
+      } else if (ch == ')') {
+        depth--;
+      }
+      i++;
+    }
+    final args = source.substring(m.end, i);
+    if (RegExp(r'\b(oldEph|iv)\s*:').hasMatch(args)) {
+      hits.add('$path: sealHandoff with a test-only override');
     }
   }
   return hits;

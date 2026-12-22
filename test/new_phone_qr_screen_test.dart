@@ -42,7 +42,11 @@ void main() {
     clipboard = [];
   });
 
-  Future<void> pumpScreen(WidgetTester tester, {String backend = 'tee'}) async {
+  Future<void> pumpScreen(
+    WidgetTester tester, {
+    String backend = 'tee',
+    EnrollmentController Function()? enrollment,
+  }) async {
     // A phone-sized view, so the whole screen is built.
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.625;
@@ -69,7 +73,7 @@ void main() {
       ProviderScope(
         overrides: [
           databaseProvider.overrideWithValue(db),
-          enrollmentProvider.overrideWith(_ReadyEnrollment.new),
+          enrollmentProvider.overrideWith(enrollment ?? _ReadyEnrollment.new),
           handoffSessionStoreProvider.overrideWithValue(store),
           deviceLabelSourceProvider.overrideWithValue(const _FakeLabel()),
           handoffClockProvider.overrideWithValue(() => now),
@@ -227,6 +231,31 @@ void main() {
     expect(await store.current(), isNotNull);
   });
 
+  testWidgets('when the countdown runs out the stored session is deleted', (
+    tester,
+  ) async {
+    await pumpScreen(tester);
+    expect(await secrets.read(kHandoffSessionStorageKey), isNotNull);
+    now = now.add(const Duration(minutes: 60, seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.textContaining('expired'), findsOneWidget);
+    // Read storage directly: current() would delete it on its own.
+    expect(await secrets.read(kHandoffSessionStorageKey), isNull);
+  });
+
+  testWidgets('a setup failure shows plain copy, not the raw error', (
+    tester,
+  ) async {
+    await pumpScreen(tester, enrollment: _BrokenEnrollment.new);
+    expect(
+      find.text('Could not set up this phone for the move. Try again.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('PlatformException'), findsNothing);
+    expect(find.textContaining('keystore-secret-detail'), findsNothing);
+  });
+
   testWidgets('PR A: no Import text on the screen', (tester) async {
     await pumpScreen(tester);
     expect(
@@ -312,6 +341,16 @@ class _ReadyEnrollment extends EnrollmentController {
   @override
   EnrollmentState build() =>
       EnrollmentState(publicBlob: _ownBlob, backendLabel: 'tee');
+}
+
+class _BrokenEnrollment extends EnrollmentController {
+  @override
+  EnrollmentState build() => const EnrollmentState();
+
+  @override
+  Future<void> ensureKey() async {
+    throw PlatformException(code: 'E', message: 'keystore-secret-detail');
+  }
 }
 
 class _FakeLabel extends DeviceLabelSource {

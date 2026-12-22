@@ -83,9 +83,13 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
         _expired = false;
         _label.text = session.label;
       });
-    } catch (e) {
+    } catch (_) {
+      // Platform errors can carry keystore or storage details: show plain
+      // copy only.
       if (mounted) {
-        setState(() => _error = 'Could not set up this phone for the move. $e');
+        setState(
+          () => _error = 'Could not set up this phone for the move. Try again.',
+        );
       }
     } finally {
       if (mounted) {
@@ -102,6 +106,12 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
     final now = _now();
     if (!now.isBefore(qr.session.expiresAt)) {
       setState(() => _expired = true);
+      // The ephemeral key must not outlive its 60 minutes in storage. Wait
+      // for queued label writes first; the store runs them in order anyway.
+      final store = ref.read(handoffSessionStoreProvider);
+      unawaited(
+        _labelWrite.then((_) => store.clear()).catchError((Object _) {}),
+      );
       return;
     }
     if (now.difference(qr.builtAt) >= kHandoffQrRefresh) {

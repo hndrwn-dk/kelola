@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' show GZipCodec;
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -228,6 +229,50 @@ void main() {
         ),
         throwsArgumentError,
       );
+    });
+  });
+
+  group('seal-side size caps', () {
+    VaultPlaintext withPayload(String text) => VaultPlaintext(
+          deviceId: 'old-phone',
+          includeSecrets: false,
+          records: [
+            VaultRecord(
+              id: 'h1',
+              kind: VaultRecordKind.host,
+              updatedAt: DateTime.utc(2026, 12, 1),
+              deviceId: 'old-phone',
+              payload: {'label': 'web-1', 'note': text},
+            ),
+          ],
+          extras: const {},
+        );
+
+    int plainLength(VaultPlaintext p) =>
+        utf8.encode(jsonEncode(encodeVaultPlaintext(p))).length;
+
+    test('plaintext JSON over the plain cap is refused before gzip', () async {
+      // Compresses to almost nothing, so only a check on the JSON (not on
+      // the gzip output) can refuse it.
+      final big = withPayload('a' * (kHandoffMaxPlainBytes + 1));
+      expect(plainLength(big), greaterThan(kHandoffMaxPlainBytes));
+      await expectLater(seal(plain: big), throwsArgumentError);
+    });
+
+    test('an envelope over the file cap is refused', () async {
+      // Printable ASCII without '"' or '\': JSON keeps it as is, and it is
+      // close to random, so gzip and base64 make it larger than the JSON.
+      final rng = Random(42);
+      const alphabet =
+          ' !#\$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+          '[]^_`abcdefghijklmnopqrstuvwxyz{|}~';
+      final codes = List<int>.generate(
+        kHandoffMaxPlainBytes - 4096,
+        (_) => alphabet.codeUnitAt(rng.nextInt(alphabet.length)),
+      );
+      final big = withPayload(String.fromCharCodes(codes));
+      expect(plainLength(big), lessThanOrEqualTo(kHandoffMaxPlainBytes));
+      await expectLater(seal(plain: big), throwsArgumentError);
     });
   });
 

@@ -5,6 +5,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/data/handoff/handoff_session_store.dart';
 import 'package:kelola/data/secrets/secret_store.dart';
 
+/// Reads take a while (secure storage on a slow phone), so an unserialized
+/// read-then-write can land after a later write.
+class _SlowReadStore extends MemorySecretStore {
+  @override
+  Future<String?> read(String key) async {
+    final v = await super.read(key);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    return v;
+  }
+}
+
 void main() {
   late MemorySecretStore secrets;
   late DateTime now;
@@ -186,5 +197,32 @@ void main() {
   test('setLabel with no live session is null and writes nothing', () async {
     expect(await store.setLabel('x'), isNull);
     expect(await secrets.read(kHandoffSessionStorageKey), isNull);
+  });
+
+  test('setLabel never writes an old session back over a fresh start',
+      () async {
+    final slow = _SlowReadStore();
+    final s = HandoffSessionStore(slow, now: () => now);
+    await s.start('Old name');
+    // setLabel reads the old session slowly; start runs meanwhile.
+    final labelled = s.setLabel('Typed name');
+    final fresh = s.start('Fresh');
+    final results = await Future.wait<Object?>([labelled, fresh]);
+    final started = results[1]! as HandoffSession;
+    final stored = await s.current();
+    expect(stored, isNotNull);
+    expect(stored!.n, started.n, reason: 'the fresh session must survive');
+    expect(stored.ephPublic, started.ephPublic);
+    expect(stored.label, 'Fresh');
+  });
+
+  test('clear waits for a pending write', () async {
+    final slow = _SlowReadStore();
+    final s = HandoffSessionStore(slow, now: () => now);
+    await s.start('Old name');
+    final labelled = s.setLabel('Typed name');
+    final cleared = s.clear();
+    await Future.wait<Object?>([labelled, cleared]);
+    expect(await s.current(), isNull);
   });
 }

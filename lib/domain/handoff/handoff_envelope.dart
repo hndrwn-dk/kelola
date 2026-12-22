@@ -177,7 +177,8 @@ Future<List<int>> _handoffDecrypt(
 
 /// Seals [bundle] for the new phone whose QR gave [newEphPub] and [n].
 ///
-/// [oldEph] and [iv] are for tests only. Otherwise a fresh ephemeral key pair
+/// [oldEph] and [iv] are for tests only (test/handoff_architecture_test.dart
+/// refuses them anywhere in lib/). Otherwise a fresh ephemeral key pair
 /// and IV are made, and the key pair reference is dropped before returning.
 Future<String> sealHandoff({
   required VaultPlaintext bundle,
@@ -221,14 +222,15 @@ Future<String> sealHandoff({
     'fromLabel': sanitizeDeviceLabel(info.fromLabel),
     'toKeyFp': info.toKeyFp,
   }));
-  final plain = GZipCodec().encode(
-    utf8.encode(jsonEncode(encodeVaultPlaintext(bundle))),
-  );
-  if (plain.length > kHandoffMaxPlainBytes) {
+  // The opener caps the decompressed JSON and the whole file, so check the
+  // same two sizes here: a bundle that seals must also open.
+  final json = utf8.encode(jsonEncode(encodeVaultPlaintext(bundle)));
+  if (json.length > kHandoffMaxPlainBytes) {
     throw ArgumentError('bundle is too large');
   }
+  final plain = GZipCodec().encode(json);
   final box = await handoffEncrypt(plain, key: key, iv: nonce, aad: header);
-  return jsonEncode(<String, Object>{
+  final envelope = jsonEncode(<String, Object>{
     'format': kHandoffEnvelopeFormat,
     'kind': kHandoffEnvelopeKind,
     'v': kHandoffEnvelopeVersion,
@@ -236,6 +238,11 @@ Future<String> sealHandoff({
     'iv': base64Encode(nonce),
     'ct': base64Encode([...box.cipherText, ...box.mac.bytes]),
   });
+  // All ASCII, so the string length is the UTF-8 length.
+  if (envelope.length > kHandoffMaxFileBytes) {
+    throw ArgumentError('sealed file is too large');
+  }
+  return envelope;
 }
 
 /// Opens a file from [sealHandoff] with this setup session's ephemeral key

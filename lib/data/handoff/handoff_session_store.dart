@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -56,8 +57,30 @@ class HandoffSessionStore {
   final SecretStore _store;
   final DateTime Function() _now;
 
+  /// Every operation runs after the one before it finished, so a slow
+  /// [setLabel] (read, then write) can never put an old session back over a
+  /// later [start] or [clear]. With nothing pending an operation starts at
+  /// once, in the caller's zone (no chaining on a future made elsewhere).
+  Future<void>? _pending;
+
+  Future<T> _serial<T>(Future<T> Function() op) async {
+    while (_pending != null) {
+      await _pending;
+    }
+    final done = Completer<void>();
+    _pending = done.future;
+    try {
+      return await op();
+    } finally {
+      _pending = null;
+      done.complete();
+    }
+  }
+
   /// Always makes a fresh key pair and nonce, overwriting any old session.
-  Future<HandoffSession> start(String label) async {
+  Future<HandoffSession> start(String label) => _serial(() => _start(label));
+
+  Future<HandoffSession> _start(String label) async {
     final kp = await X25519().newKeyPair();
     final data = await kp.extract();
     final priv = Uint8List.fromList(data.bytes);
@@ -78,7 +101,9 @@ class HandoffSessionStore {
 
   /// The stored session, or null. An expired, future-dated or unreadable
   /// session is deleted and gives null; this never throws on bad storage.
-  Future<HandoffSession?> current() async {
+  Future<HandoffSession?> current() => _serial(_current);
+
+  Future<HandoffSession?> _current() async {
     final raw = await _store.read(kHandoffSessionStorageKey);
     if (raw == null) {
       return null;
@@ -88,18 +113,22 @@ class HandoffSessionStore {
     if (session == null ||
         !now.isBefore(session.expiresAt) ||
         session.createdAt.isAfter(now.add(_maxFutureSkew))) {
-      await clear();
+      await _store.delete(kHandoffSessionStorageKey);
       return null;
     }
     return session;
   }
 
-  Future<void> clear() => _store.delete(kHandoffSessionStorageKey);
+  Future<void> clear() =>
+      _serial(() => _store.delete(kHandoffSessionStorageKey));
 
   /// Changes the live session's label (sanitized), keeping its key, nonce
   /// and expiry. Null when there is no live session.
-  Future<HandoffSession?> setLabel(String label) async {
-    final s = await current();
+  Future<HandoffSession?> setLabel(String label) =>
+      _serial(() => _setLabel(label));
+
+  Future<HandoffSession?> _setLabel(String label) async {
+    final s = await _current();
     if (s == null) {
       return null;
     }
