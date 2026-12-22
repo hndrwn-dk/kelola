@@ -106,11 +106,13 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
     final now = _now();
     if (!now.isBefore(qr.session.expiresAt)) {
       setState(() => _expired = true);
-      // The ephemeral key must not outlive its 60 minutes in storage. Wait
-      // for queued label writes first; the store runs them in order anyway.
+      // The ephemeral key must not outlive its 60 minutes in storage. Only
+      // this session is deleted, after any queued label writes, so a newer
+      // session made since stays.
       final store = ref.read(handoffSessionStoreProvider);
+      final n = qr.session.n;
       unawaited(
-        _labelWrite.then((_) => store.clear()).catchError((Object _) {}),
+        _labelWrite.then((_) => store.clearIf(n)).catchError((Object _) {}),
       );
       return;
     }

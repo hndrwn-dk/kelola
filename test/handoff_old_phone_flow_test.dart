@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/app.dart';
+import 'package:kelola/design/kelola_components.dart';
 import 'package:kelola/data/db/database.dart';
 import 'package:kelola/data/db/host_repository.dart';
 import 'package:kelola/data/db/tunnel_repository.dart';
@@ -368,15 +369,45 @@ void main() {
         throwsStateError,
       );
       expect(pool.calls, isEmpty);
-      run.confirmCodesMatch();
+      run.confirmCodesMatch(run.scanned!.code);
       await run.startRollout(runner, [host]).toList();
       expect(pool.calls, ['web']);
+    });
+
+    test('Codes match must name the code of the scanned QR', () {
+      final run = newRun();
+      expect(() => run.confirmCodesMatch('AAAA-AAAA'), throwsStateError);
+      expect(run.accept(qrText), isNull);
+      expect(() => run.confirmCodesMatch('AAAA-AAAA'), throwsStateError);
+      expect(run.codesMatched, isFalse);
+      run.confirmCodesMatch(run.scanned!.code);
+      expect(run.codesMatched, isTrue);
+    });
+
+    testWidgets('a double tap on Codes match opens one host list', (
+      tester,
+    ) async {
+      await scanToCompare(tester);
+      // Both taps land before a frame, so the framework's pointer absorbing
+      // cannot stop the second one; the screen has to.
+      final button = tester.widget<KelolaPrimaryButton>(
+        find.widgetWithText(KelolaPrimaryButton, 'Codes match'),
+      );
+      button.onTap!();
+      button.onTap!();
+      await settle(tester);
+      expect(find.text('Choose hosts'), findsOneWidget);
+      // A second route would sit offstage under the first.
+      expect(
+        find.byType(HandoffHostSelectScreen, skipOffstage: false),
+        findsOneWidget,
+      );
     });
 
     test('a new QR drops an earlier Codes match', () {
       final run = newRun();
       expect(run.accept(qrText), isNull);
-      run.confirmCodesMatch();
+      run.confirmCodesMatch(run.scanned!.code);
       expect(run.accept(qrText), isNull);
       expect(run.codesMatched, isFalse);
       expect(run.requireConfirmed, throwsStateError);

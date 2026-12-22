@@ -32,6 +32,7 @@ class _OldPhoneScanScreenState extends ConsumerState<OldPhoneScanScreen> {
   String? _error;
   String? _note;
   bool _busy = true;
+  bool _pushing = false;
   final TextEditingController _paste = TextEditingController();
 
   @override
@@ -104,18 +105,25 @@ class _OldPhoneScanScreenState extends ConsumerState<OldPhoneScanScreen> {
     });
   }
 
-  void _codesMatch() {
+  Future<void> _codesMatch() async {
     final run = _run;
     final blob = _ownBlob;
-    if (run == null || blob == null) {
+    final scanned = run?.scanned;
+    // A second tap while the route is opening must not push it again.
+    if (run == null || blob == null || scanned == null || _pushing) {
       return;
     }
-    run.confirmCodesMatch();
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => HandoffHostSelectScreen(run: run, ownBlob: blob),
-      ),
-    );
+    _pushing = true;
+    try {
+      run.confirmCodesMatch(scanned.code);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => HandoffHostSelectScreen(run: run, ownBlob: blob),
+        ),
+      );
+    } finally {
+      _pushing = false;
+    }
   }
 
   Future<void> _noMatch() async {

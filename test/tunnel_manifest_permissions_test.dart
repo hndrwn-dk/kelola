@@ -6,7 +6,8 @@ void main() {
   late String manifest;
 
   setUpAll(() {
-    manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    manifest = File('android/app/src/main/AndroidManifest.xml')
+        .readAsStringSync();
   });
 
   /// `<uses-permission>` names, split by whether the element carries
@@ -49,23 +50,35 @@ void main() {
       'android.permission.READ_EXTERNAL_STORAGE',
     });
     // The camera stays optional, so phones without one can still install.
-    expect(
-      RegExp(
-        r'<uses-feature[^>]*android\.hardware\.camera\.any[^>]*'
-        r'android:required="false"',
-      ).hasMatch(manifest),
-      isTrue,
-    );
+    // CAMERA alone would make Play require camera and camera.autofocus.
+    for (final feature in [
+      'android.hardware.camera.any',
+      'android.hardware.camera',
+      'android.hardware.camera.autofocus',
+    ]) {
+      final escaped = RegExp.escape(feature);
+      expect(
+        RegExp(
+          '<uses-feature[^>]*android:name="$escaped"[^>]*'
+          'android:required="false"',
+        ).hasMatch(manifest),
+        isTrue,
+        reason: feature,
+      );
+    }
   });
 
-  test('manifest must not declare connected-device prerequisite permissions', () {
-    expect(manifest.contains('CHANGE_NETWORK_STATE'), isFalse);
-    expect(manifest.contains('CHANGE_WIFI_STATE'), isFalse);
-    expect(manifest.contains('BLUETOOTH'), isFalse);
-    expect(manifest.contains('android.hardware.usb'), isFalse);
-    expect(manifest.contains('android.permission.NFC'), isFalse);
-    expect(manifest.contains('android.hardware.nfc'), isFalse);
-  });
+  test(
+    'manifest must not declare connected-device prerequisite permissions',
+    () {
+      expect(manifest.contains('CHANGE_NETWORK_STATE'), isFalse);
+      expect(manifest.contains('CHANGE_WIFI_STATE'), isFalse);
+      expect(manifest.contains('BLUETOOTH'), isFalse);
+      expect(manifest.contains('android.hardware.usb'), isFalse);
+      expect(manifest.contains('android.permission.NFC'), isFalse);
+      expect(manifest.contains('android.hardware.nfc'), isFalse);
+    },
+  );
 
   test('application disables Android Auto Backup', () {
     expect(manifest, contains('android:allowBackup="false"'));
@@ -76,10 +89,7 @@ void main() {
     expect(manifest, contains('android:name=".TunnelForegroundService"'));
     expect(manifest, contains('android:foregroundServiceType="specialUse"'));
     expect(manifest, contains('android:exported="false"'));
-    expect(
-      manifest,
-      contains('android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE'),
-    );
+    expect(manifest, contains('android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE'));
     expect(
       manifest,
       contains('SSH local port forwarding to user-managed hosts'),

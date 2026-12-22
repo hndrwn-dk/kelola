@@ -143,8 +143,9 @@ void main() {
 
   test('handoff calls nothing on SshSessionPool but execute', () {
     final hits = <String>[];
-    for (final f in allLibFiles()
-        .where((f) => RegExp(r'^lib/[^/]+/handoff/').hasMatch(rel(f.path)))) {
+    for (final f in allLibFiles().where(
+      (f) => RegExp(r'^lib/[^/]+/handoff/').hasMatch(rel(f.path)),
+    )) {
       hits.addAll(poolAllowlistHits(rel(f.path), f.readAsStringSync()));
     }
     expect(hits, isEmpty, reason: hits.join('\n'));
@@ -218,13 +219,42 @@ class R {
     );
     expect(
       sealOverrideHits(
-          'x.dart', 'f() => sealHandoff(\n  bundle: b,\n  oldEph: k,\n);'),
+        'x.dart',
+        'f() => sealHandoff(\n  bundle: b,\n  oldEph: k,\n);',
+      ),
       isNotEmpty,
     );
     expect(
       sealOverrideHits('x.dart', 'f() => sealHandoff(bundle: g(a, b), n: n);'),
       isEmpty,
     );
+  });
+
+  test('only old_phone_handoff.dart starts a rollout', () {
+    // The code gate lives in OldPhoneHandoff.startRollout; a second caller of
+    // RolloutRunner.run would skip it.
+    final hits = <String>[];
+    for (final f in allLibFiles()) {
+      final path = rel(f.path);
+      if (path == 'lib/presentation/handoff/old_phone_handoff.dart') {
+        continue;
+      }
+      hits.addAll(rolloutRunHits(path, f.readAsStringSync()));
+    }
+    expect(hits, isEmpty, reason: hits.join('\n'));
+    final owner = File(
+      p.join(lib, 'presentation', 'handoff', 'old_phone_handoff.dart'),
+    ).readAsStringSync();
+    expect(rolloutRunHits('o.dart', owner), hasLength(1));
+    expect(
+      rolloutRunHits('x.dart', 'f(RolloutRunner r) => r.run(hosts: h);'),
+      isNotEmpty,
+    );
+    expect(
+      rolloutRunHits('x.dart', 'f(r) => r\n    .run(\n  keyLine: k,\n);'),
+      isNotEmpty,
+    );
+    expect(rolloutRunHits('x.dart', 'f(p) => p.run(sftp);'), isEmpty);
   });
 
   test('assertFleetReadOnly is untouched', () {
@@ -297,13 +327,19 @@ List<String> poolAllowlistHits(String path, String source) {
   final src = source
       .replaceAll(RegExp(r'/\*[\s\S]*?\*/'), ' ')
       .replaceAll(RegExp(r'//[^\n]*'), ' ')
-      .replaceAll(RegExp(r'''^\s*(?:import|export)\s+['"][^'"]*['"][^;]*;''',
-          multiLine: true), ' ');
+      .replaceAll(
+        RegExp(
+          r'''^\s*(?:import|export)\s+['"][^'"]*['"][^;]*;''',
+          multiLine: true,
+        ),
+        ' ',
+      );
   final hits = <String>[];
   // A cascade (`_pool..execute(…)..other(…)`) hides later members from this
   // match, so cascades on the pool are refused outright.
-  for (final m in RegExp(r'\b_?pool\s*(\?\.|\.\.?)\s*([A-Za-z_]\w*)')
-      .allMatches(src)) {
+  for (final m in RegExp(
+    r'\b_?pool\s*(\?\.|\.\.?)\s*([A-Za-z_]\w*)',
+  ).allMatches(src)) {
     if (m[1] == '..' || m[2] != 'execute') {
       hits.add('$path: ${m[0]}');
     }
@@ -313,8 +349,10 @@ List<String> poolAllowlistHits(String path, String source) {
     final after = src.substring(m.end);
     final declared = RegExp(r'\bSshSessionPool\??\s+$').hasMatch(before);
     final access = RegExp(r'^\s*(?:\?\.|\.\.?)').hasMatch(after);
-    final initLeft = m[0] == '_pool' && RegExp(r'^\s*=\s*pool\b').hasMatch(after);
-    final initRight = m[0] == 'pool' && RegExp(r'\b_pool\s*=\s*$').hasMatch(before);
+    final initLeft =
+        m[0] == '_pool' && RegExp(r'^\s*=\s*pool\b').hasMatch(after);
+    final initRight =
+        m[0] == 'pool' && RegExp(r'\b_pool\s*=\s*$').hasMatch(before);
     if (!declared && !access && !initLeft && !initRight) {
       final end = (m.end + 20).clamp(0, src.length);
       hits.add('$path: pool used as a value: ${src.substring(m.start, end)}');
@@ -323,12 +361,15 @@ List<String> poolAllowlistHits(String path, String source) {
   for (final m in RegExp(r'\bSshSessionPool\b').allMatches(src)) {
     if (!RegExp(r'^\??\s+_?pool\b').hasMatch(src.substring(m.end))) {
       final end = (m.end + 20).clamp(0, src.length);
-      hits.add('$path: SshSessionPool outside a pool field or parameter: '
-          '${src.substring(m.start, end)}');
+      hits.add(
+        '$path: SshSessionPool outside a pool field or parameter: '
+        '${src.substring(m.start, end)}',
+      );
     }
   }
-  for (final m in RegExp(r'sessionPoolProvider\s*\)\s*(?:\?\.|\.\.?)?\s*(\w*)')
-      .allMatches(src)) {
+  for (final m in RegExp(
+    r'sessionPoolProvider\s*\)\s*(?:\?\.|\.\.?)?\s*(\w*)',
+  ).allMatches(src)) {
     if (m[1] != 'execute') {
       hits.add('$path: ${m[0]}');
     }
@@ -360,6 +401,34 @@ List<String> sealOverrideHits(String path, String source) {
     final args = source.substring(m.end, i);
     if (RegExp(r'\b(oldEph|iv)\s*:').hasMatch(args)) {
       hits.add('$path: sealHandoff with a test-only override');
+    }
+  }
+  return hits;
+}
+
+/// Calls to `.run(` in [source] that look like RolloutRunner.run: they pass
+/// one of its named arguments, or the file names RolloutRunner at all. The
+/// declaration (`Stream<RolloutProgress> run({`) is not a call.
+List<String> rolloutRunHits(String path, String source) {
+  final hits = <String>[];
+  final namesRunner = source.contains('RolloutRunner');
+  for (final m in RegExp(r'\.\s*run\s*\(').allMatches(source)) {
+    var depth = 1;
+    var i = m.end;
+    while (i < source.length && depth > 0) {
+      final ch = source[i];
+      if (ch == '(') {
+        depth++;
+      } else if (ch == ')') {
+        depth--;
+      }
+      i++;
+    }
+    final args = source.substring(m.end, i);
+    final rolloutArgs = RegExp(r'\b(hosts|keyLine|peerLabel|peerKeyFp)\s*:')
+        .hasMatch(args);
+    if (rolloutArgs || namesRunner) {
+      hits.add('$path: calls run( on a RolloutRunner');
     }
   }
   return hits;

@@ -125,10 +125,16 @@ class OldPhoneHandoff {
     }
   }
 
-  /// The user tapped Codes match.
-  void confirmCodesMatch() {
-    if (_scanned == null) {
+  /// The user tapped Codes match on the screen that showed [code]. A code
+  /// from any other payload is refused, so a stale screen cannot confirm a
+  /// QR scanned after it.
+  void confirmCodesMatch(String code) {
+    final s = _scanned;
+    if (s == null) {
       throw StateError('No setup QR to confirm');
+    }
+    if (code != s.code) {
+      throw StateError('The confirmed code is not the scanned one');
     }
     _codesMatched = true;
   }

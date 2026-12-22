@@ -119,6 +119,19 @@ class HandoffSessionStore {
     return session;
   }
 
+  /// Deletes the stored session only when its nonce is [n], so a screen
+  /// whose session expired cannot delete a newer one made since.
+  Future<void> clearIf(Uint8List n) => _serial(() async {
+    final raw = await _store.read(kHandoffSessionStorageKey);
+    if (raw == null) {
+      return;
+    }
+    final stored = await _decode(raw);
+    if (stored != null && _bytesEqual(stored.n, n)) {
+      await _store.delete(kHandoffSessionStorageKey);
+    }
+  });
+
   Future<void> clear() =>
       _serial(() => _store.delete(kHandoffSessionStorageKey));
 

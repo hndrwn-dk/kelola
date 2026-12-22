@@ -199,22 +199,24 @@ void main() {
     expect(await secrets.read(kHandoffSessionStorageKey), isNull);
   });
 
-  test('setLabel never writes an old session back over a fresh start',
-      () async {
-    final slow = _SlowReadStore();
-    final s = HandoffSessionStore(slow, now: () => now);
-    await s.start('Old name');
-    // setLabel reads the old session slowly; start runs meanwhile.
-    final labelled = s.setLabel('Typed name');
-    final fresh = s.start('Fresh');
-    final results = await Future.wait<Object?>([labelled, fresh]);
-    final started = results[1]! as HandoffSession;
-    final stored = await s.current();
-    expect(stored, isNotNull);
-    expect(stored!.n, started.n, reason: 'the fresh session must survive');
-    expect(stored.ephPublic, started.ephPublic);
-    expect(stored.label, 'Fresh');
-  });
+  test(
+    'setLabel never writes an old session back over a fresh start',
+    () async {
+      final slow = _SlowReadStore();
+      final s = HandoffSessionStore(slow, now: () => now);
+      await s.start('Old name');
+      // setLabel reads the old session slowly; start runs meanwhile.
+      final labelled = s.setLabel('Typed name');
+      final fresh = s.start('Fresh');
+      final results = await Future.wait<Object?>([labelled, fresh]);
+      final started = results[1]! as HandoffSession;
+      final stored = await s.current();
+      expect(stored, isNotNull);
+      expect(stored!.n, started.n, reason: 'the fresh session must survive');
+      expect(stored.ephPublic, started.ephPublic);
+      expect(stored.label, 'Fresh');
+    },
+  );
 
   test('clear waits for a pending write', () async {
     final slow = _SlowReadStore();
@@ -224,5 +226,16 @@ void main() {
     final cleared = s.clear();
     await Future.wait<Object?>([labelled, cleared]);
     expect(await s.current(), isNull);
+  });
+
+  test('clearIf deletes only the session with that nonce', () async {
+    final first = await store.start('First');
+    final second = await store.start('Second');
+    await store.clearIf(first.n);
+    final kept = await store.current();
+    expect(kept, isNotNull);
+    expect(kept!.n, second.n);
+    await store.clearIf(second.n);
+    expect(await secrets.read(kHandoffSessionStorageKey), isNull);
   });
 }
