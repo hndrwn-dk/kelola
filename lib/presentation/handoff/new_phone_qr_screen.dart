@@ -8,6 +8,8 @@ import 'package:kelola/design/kelola_components.dart';
 import 'package:kelola/design/kelola_theme.dart';
 import 'package:kelola/domain/handoff/handoff_payload.dart';
 import 'package:kelola/presentation/handoff/handoff_controller.dart';
+import 'package:kelola/presentation/theme/kelola_theme.dart'
+    show keyBackendLabel;
 import 'package:kelola/presentation/widgets/kelola_chrome.dart';
 import 'package:kelola/providers.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -32,6 +34,9 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
   bool _busy = true;
   bool _expired = false;
   Timer? _ticker;
+  String? _backend;
+  final TextEditingController _label = TextEditingController();
+  Future<void> _labelWrite = Future<void>.value();
 
   DateTime _now() => ref.read(handoffClockProvider)();
 
@@ -45,6 +50,7 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _label.dispose();
     super.dispose();
   }
 
@@ -59,11 +65,13 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
       if (blob == null) {
         throw StateError('no device key');
       }
+      final deviceKey = await ref.read(hostRepositoryProvider).loadDeviceKey();
+      _backend = deviceKey?.backend;
       final store = ref.read(handoffSessionStoreProvider);
       HandoffSession? session = fresh ? null : await store.current();
       if (session == null) {
         final label = fresh && _qr != null
-            ? _qr!.session.label
+            ? sanitizeDeviceLabel(_label.text)
             : await ref.read(deviceLabelSourceProvider).load();
         session = await store.start(label);
       }
@@ -73,6 +81,7 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
       setState(() {
         _qr = buildNewPhoneQr(publicBlob: blob, session: session!, now: _now());
         _expired = false;
+        _label.text = session.label;
       });
     } catch (e) {
       if (mounted) {
@@ -110,6 +119,45 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
     }
     // Countdown only.
     setState(() {});
+  }
+
+  /// The QR carries the sanitized label as `d`; the code does not hash `d`,
+  /// so it stays the same.
+  void _labelChanged(String text) {
+    final qr = _qr;
+    final blob = ref.read(enrollmentProvider).publicBlob;
+    if (qr == null || blob == null) {
+      return;
+    }
+    final label = sanitizeDeviceLabel(text);
+    if (label == qr.session.label) {
+      return;
+    }
+    setState(() {
+      _qr = buildNewPhoneQr(
+        publicBlob: blob,
+        session: qr.session.withLabel(label),
+        now: _now(),
+      );
+    });
+    final store = ref.read(handoffSessionStoreProvider);
+    // Writes run in order, so the last label typed is the one stored.
+    _labelWrite = _labelWrite.then((_) async {
+      try {
+        await store.setLabel(label);
+      } catch (_) {
+        // The QR already shows the label; a failed write only means a
+        // reopened screen shows the earlier name.
+      }
+    });
+  }
+
+  void _labelSubmitted(String text) {
+    _labelChanged(text);
+    final label = _qr?.session.label;
+    if (label != null && _label.text != label) {
+      _label.text = label;
+    }
   }
 
   Future<void> _copy() async {
@@ -204,6 +252,26 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
                 onPressed: _busy ? null : () => _load(fresh: true),
                 child: const Text('Start again'),
               ),
+            ),
+            const SizedBox(height: 18),
+            KelolaInput(
+              label: 'This phone\'s name',
+              controller: _label,
+              plain: true,
+              textInputAction: TextInputAction.done,
+              onChanged: _labelChanged,
+              onSubmitted: _labelSubmitted,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Your old phone shows this name and adds it to the key line on '
+              'each host.',
+              style: KelolaType.body(color: c.dim, size: 12),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Key stored in ${keyBackendLabel(_backend)}',
+              style: KelolaType.body(color: c.dim, size: 12),
             ),
           ],
           if (qr != null && _expired) ...[

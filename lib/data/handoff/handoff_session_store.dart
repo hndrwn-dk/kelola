@@ -35,6 +35,15 @@ class HandoffSession {
   final String label;
 
   DateTime get expiresAt => createdAt.add(kHandoffSessionTtl);
+
+  /// The same session (key, nonce, expiry) under another label.
+  HandoffSession withLabel(String label) => HandoffSession(
+    eph: eph,
+    ephPublic: ephPublic,
+    n: n,
+    createdAt: createdAt,
+    label: sanitizeDeviceLabel(label),
+  );
 }
 
 /// Keeps one [HandoffSession] in a [SecretStore] (flutter_secure_storage in
@@ -57,16 +66,7 @@ class HandoffSessionStore {
     final n = Uint8List.fromList(List.generate(16, (_) => rng.nextInt(256)));
     final createdAt = _now().toUtc();
     final cleanLabel = sanitizeDeviceLabel(label);
-    await _store.write(
-      kHandoffSessionStorageKey,
-      jsonEncode(<String, Object>{
-        'ephPrivate': base64Encode(priv),
-        'ephPublic': base64Encode(pub),
-        'n': base64Encode(n),
-        'createdAt': createdAt.toIso8601String(),
-        'label': cleanLabel,
-      }),
-    );
+    await _write(priv, pub, n, createdAt, cleanLabel);
     return HandoffSession(
       eph: data,
       ephPublic: pub,
@@ -95,6 +95,38 @@ class HandoffSessionStore {
   }
 
   Future<void> clear() => _store.delete(kHandoffSessionStorageKey);
+
+  /// Changes the live session's label (sanitized), keeping its key, nonce
+  /// and expiry. Null when there is no live session.
+  Future<HandoffSession?> setLabel(String label) async {
+    final s = await current();
+    if (s == null) {
+      return null;
+    }
+    final updated = s.withLabel(label);
+    final priv = await s.eph.extractPrivateKeyBytes();
+    await _write(priv, s.ephPublic, s.n, s.createdAt, updated.label);
+    return updated;
+  }
+
+  Future<void> _write(
+    List<int> priv,
+    List<int> pub,
+    List<int> n,
+    DateTime createdAt,
+    String label,
+  ) {
+    return _store.write(
+      kHandoffSessionStorageKey,
+      jsonEncode(<String, Object>{
+        'ephPrivate': base64Encode(priv),
+        'ephPublic': base64Encode(pub),
+        'n': base64Encode(n),
+        'createdAt': createdAt.toIso8601String(),
+        'label': label,
+      }),
+    );
+  }
 
   Future<HandoffSession?> _decode(String raw) async {
     try {

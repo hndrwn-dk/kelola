@@ -158,4 +158,33 @@ void main() {
     final s = await store.start('Pixel\n9 <x>');
     expect(s.label, 'Pixel9 x');
   });
+
+  test(
+    'setLabel keeps key, nonce and expiry, sanitizes, and persists',
+    () async {
+      final s = await store.start('Pixel 9');
+      now = now.add(const Duration(minutes: 5));
+      final u = await store.setLabel('Work <phone>!');
+      expect(u, isNotNull);
+      expect(u!.label, 'Work phone');
+      expect(u.ephPublic, s.ephPublic);
+      expect(u.n, s.n);
+      expect(u.createdAt, s.createdAt);
+      final reloaded = await HandoffSessionStore(
+        secrets,
+        now: () => now,
+      ).current();
+      expect(reloaded!.label, 'Work phone');
+      expect(reloaded.n, s.n);
+      expect(
+        await reloaded.eph.extractPrivateKeyBytes(),
+        await s.eph.extractPrivateKeyBytes(),
+      );
+    },
+  );
+
+  test('setLabel with no live session is null and writes nothing', () async {
+    expect(await store.setLabel('x'), isNull);
+    expect(await secrets.read(kHandoffSessionStorageKey), isNull);
+  });
 }

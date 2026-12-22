@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/app.dart';
 import 'package:kelola/data/db/database.dart';
+import 'package:kelola/data/db/host_repository.dart';
 import 'package:kelola/data/device/device_label.dart';
 import 'package:kelola/data/handoff/handoff_session_store.dart';
 import 'package:kelola/data/secrets/secret_store.dart';
@@ -41,13 +42,18 @@ void main() {
     clipboard = [];
   });
 
-  Future<void> pumpScreen(WidgetTester tester) async {
+  Future<void> pumpScreen(WidgetTester tester, {String backend = 'tee'}) async {
     // A phone-sized view, so the whole screen is built.
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.625;
     addTearDown(tester.view.reset);
     final db = KelolaDatabase.memory();
     addTearDown(db.close);
+    await tester.runAsync(
+      () =>
+          HostRepository(db)
+              .saveDeviceKey(blobB64: base64Encode(_ownBlob), backend: backend),
+    );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, (call) async {
           if (call.method == 'Clipboard.setData') {
@@ -184,9 +190,20 @@ void main() {
 
     final after = await copyQr(tester);
     expect(after, isNot(before));
+    final p0 = parseHandoffQr(
+      before,
+      now: now.subtract(kHandoffQrRefresh),
+      ownPkKeyPart: _otherKeyPart,
+    );
     final p = parseHandoffQr(after, now: now, ownPkKeyPart: _otherKeyPart);
     expect(p.ts, now.millisecondsSinceEpoch ~/ 1000);
+    expect(p.ts - p0.ts, kHandoffQrRefresh.inSeconds);
+    // Only ts moved: same key, x, n and label, so the same code.
+    expect(p.pk, p0.pk);
+    expect(p.x, p0.x);
+    expect(p.x, s.ephPublic);
     expect(p.n, s.n);
+    expect(p.label, p0.label);
     expect(find.text(code), findsOneWidget);
     expect(find.textContaining('50:00'), findsOneWidget);
   });
@@ -219,10 +236,75 @@ void main() {
     final src = File('lib/presentation/handoff/new_phone_qr_screen.dart')
         .readAsStringSync()
         .replaceAll(
-          RegExp(r'''^\s*import\s+['"][^'"]*['"];''', multiLine: true),
+          RegExp(r'''^\s*import\s+['"][^'"]*['"][^;]*;''', multiLine: true),
           '',
         );
     expect(src.contains(RegExp('import', caseSensitive: false)), isFalse);
+  });
+
+  testWidgets('backend tee: no StrongBox text, says TEE', (tester) async {
+    await pumpScreen(tester, backend: 'tee');
+    expect(find.text('Key stored in TEE'), findsOneWidget);
+    expect(find.textContaining('StrongBox'), findsNothing);
+  });
+
+  testWidgets('backend strongbox: says StrongBox', (tester) async {
+    await pumpScreen(tester, backend: 'strongbox');
+    expect(find.text('Key stored in StrongBox'), findsOneWidget);
+  });
+
+  testWidgets('the label field defaults to the device model and edits d only', (
+    tester,
+  ) async {
+    await pumpScreen(tester);
+    final s = (await store.current())!;
+    final code = handoffVerificationCode(_ownBlob, s.ephPublic, s.n);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'Pixel 9',
+    );
+    final before = parseHandoffQr(
+      await copyQr(tester),
+      now: now,
+      ownPkKeyPart: _otherKeyPart,
+    );
+    expect(before.label, 'Pixel 9');
+
+    await tester.enterText(find.byType(TextField), 'Work <phone>!');
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    final after = parseHandoffQr(
+      await copyQr(tester),
+      now: now,
+      ownPkKeyPart: _otherKeyPart,
+    );
+    expect(after.label, 'Work phone');
+    expect(after.x, before.x);
+    expect(after.n, before.n);
+    expect(find.text(code), findsOneWidget);
+    // Stored in the session, so a reopened screen keeps it.
+    final stored = (await store.current())!;
+    expect(stored.label, 'Work phone');
+    expect(stored.n, s.n);
+
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'Work phone',
+    );
+  });
+
+  testWidgets('Start again keeps the edited label', (tester) async {
+    await pumpScreen(tester);
+    await tester.enterText(find.byType(TextField), 'Work phone');
+    await tester.pump();
+    await tester.tap(find.text('Start again'));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect((await store.current())!.label, 'Work phone');
   });
 }
 
