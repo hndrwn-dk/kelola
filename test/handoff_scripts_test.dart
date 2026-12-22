@@ -282,6 +282,9 @@ void main() {
         'refusedNoNewKey',
         'oldKeyHasOptions',
         'failed',
+        'readOnlyHost',
+        'unreachable',
+        'hostKeyMismatch',
       ]);
     });
   });

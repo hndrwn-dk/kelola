@@ -1,10 +1,15 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kelola/data/handoff/incoming_handoff_file.dart';
 import 'package:kelola/design/kelola_theme.dart';
 import 'package:kelola/domain/deep_link.dart';
 import 'package:kelola/presentation/kelola_link_open.dart';
 import 'package:kelola/presentation/app_lock_gate.dart';
+import 'package:kelola/presentation/handoff/handoff_import_screen.dart';
 import 'package:kelola/presentation/handoff/key_activity_screen.dart';
 import 'package:kelola/presentation/handoff/new_phone_qr_screen.dart';
 import 'package:kelola/presentation/handoff/old_phone_scan_screen.dart';
@@ -27,6 +32,9 @@ class KelolaApp extends StatefulWidget {
 class _KelolaAppState extends State<KelolaApp> {
   static const _links = MethodChannel('com.tursinalabs.kelola/links');
 
+  /// M60.2: a `.kelola` file shared to or opened with Kelola (Android).
+  final _incoming = IncomingHandoffFileChannel();
+
   /// Design-system theme, plus the pre-retrofit [legacy.KelolaColors]
   /// extension so unmigrated screens keep resolving colors until Phase 3.
   ThemeData _theme() {
@@ -46,12 +54,33 @@ class _KelolaAppState extends State<KelolaApp> {
         await _openLink(call.arguments as String);
       }
     });
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      // After the first frame, so the navigator exists for a launch file.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_incoming.start(_openIncomingFile));
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
     _links.setMethodCallHandler(null);
+    _incoming.stop();
     super.dispose();
+  }
+
+  /// Opens the import screen with the bytes in memory. Never imports: the
+  /// user compares the file code first. Behind the app lock the screen
+  /// stays hidden until unlock (the navigator is offstage while locked).
+  void _openIncomingFile(IncomingHandoffFile file) {
+    final nav = kelolaNavigatorKey.currentState;
+    if (nav == null || !nav.mounted) {
+      file.wipe();
+      return;
+    }
+    unawaited(nav.push(HandoffImportScreen.route(file)));
   }
 
   Future<void> _openLink(String raw) async {

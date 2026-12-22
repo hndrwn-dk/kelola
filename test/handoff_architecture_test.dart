@@ -114,11 +114,15 @@ void main() {
     // fleet -> providers.dart -> handoff is a real import path; the fleet
     // test above stops at providers.dart and relies on its wiring regex
     // (`ref.read(handoff…` / `ref.watch(handoff…`). That only holds while
-    // providers.dart imports the two files below and every provider built
+    // providers.dart imports the files below and every provider built
     // from their types is named `handoff…`.
     const allowed = {
       'lib/data/handoff/handoff_event_log.dart',
       'lib/data/handoff/rollout_runner.dart',
+      // Task 10: the new phone's verify runner gets the pool here too.
+      'lib/data/handoff/verify_runner.dart',
+      // Task 11: the new phone's revoke runner, the same way.
+      'lib/data/handoff/revoke_runner.dart',
     };
     final src = File(p.join(lib, 'providers.dart')).readAsStringSync();
     String typesOf(String path) => File(p.join(root, path)).readAsStringSync();
@@ -183,7 +187,8 @@ void main() {
     expect(hits, isEmpty, reason: hits.join('\n'));
   });
 
-  test('handoff calls nothing on SshSessionPool but execute', () {
+  test('handoff calls nothing on SshSessionPool but execute and '
+      'verifyFreshKeyAuth', () {
     final hits = <String>[];
     for (final f in allLibFiles().where(
       (f) => RegExp(r'^lib/[^/]+/handoff/').hasMatch(rel(f.path)),
@@ -193,6 +198,14 @@ void main() {
     expect(hits, isEmpty, reason: hits.join('\n'));
     final runner = File(p.join(lib, 'data', 'handoff', 'rollout_runner.dart'));
     expect(runner.readAsStringSync(), contains('_pool.execute('));
+    // The new phone's verify (Task 10) is the one verifyFreshKeyAuth caller.
+    final verify = File(p.join(lib, 'data', 'handoff', 'verify_runner.dart'));
+    expect(verify.readAsStringSync(), contains('_pool.verifyFreshKeyAuth('));
+    // The revoke (Task 11) reaches hosts only through execute.
+    final revoke = File(p.join(lib, 'data', 'handoff', 'revoke_runner.dart'));
+    final revokeSrc = revoke.readAsStringSync();
+    expect(revokeSrc, contains('_pool.execute('));
+    expect(revokeSrc, isNot(contains('verifyFreshKeyAuth')));
   });
 
   test('the pool allowlist check catches other members and aliases', () {
@@ -203,10 +216,15 @@ class R {
   R({required SshSessionPool pool}) : _pool = pool;
   final SshSessionPool _pool;
   Future<void> go() => _pool.execute(h, probe);
+  Future<void> check() => _pool.verifyFreshKeyAuth(h, probe);
 }
 ''';
     expect(poolAllowlistHits('ok.dart', ok), isEmpty);
     for (final bad in [
+      'void f() => _pool..verifyFreshKeyAuth(a, b)..disconnect(id);',
+      'void f() => ref.read(sessionPoolProvider).verifyFreshKeyAuth(h, p);',
+      'void f() => _pool.openSession(h);',
+      'void f() => _pool.runPasswordBootstrap(host: h);',
       'void f(SshSessionPool pool) => pool.disconnect(id);',
       'void f() => _pool?.closeAll();',
       'void f() => _pool..execute(a, b)..dropExecClients(id);',
@@ -297,6 +315,49 @@ class R {
       isNotEmpty,
     );
     expect(rolloutRunHits('x.dart', 'f(p) => p.run(sftp);'), isEmpty);
+  });
+
+  test('only new_phone_import.dart starts a revoke', () {
+    // The verified-host check, the typed label and the presence prompt live
+    // in NewPhoneImport.revoke; a second caller of RevokeRunner.revoke would
+    // skip them.
+    const owner = 'lib/presentation/handoff/new_phone_import.dart';
+    final hits = <String>[];
+    for (final f in allLibFiles()) {
+      final path = rel(f.path);
+      if (path == owner) {
+        continue;
+      }
+      hits.addAll(revokeRunHits(path, f.readAsStringSync()));
+    }
+    expect(hits, isEmpty, reason: hits.join('\n'));
+    expect(
+      revokeRunHits('o.dart', File(p.join(root, owner)).readAsStringSync()),
+      hasLength(1),
+    );
+    // Negative fixtures: the check catches a direct call in any shape.
+    expect(
+      revokeRunHits('x.dart', 'f(r) => r.revoke(hosts: h, oldKeyPart: o);'),
+      isNotEmpty,
+    );
+    expect(
+      revokeRunHits('x.dart', 'f(r) => r\n    .revoke(\n  newKeyPart: k,\n);'),
+      isNotEmpty,
+    );
+    expect(
+      revokeRunHits('x.dart', 'f(RevokeRunner r) => r.revoke(a);'),
+      isNotEmpty,
+    );
+    expect(revokeRunHits('x.dart', 'f(t) => t.revoke(token);'), isEmpty);
+    // The screen passes a runner from the provider to the controller.
+    expect(
+      revokeRunHits(
+        'x.dart',
+        'f() => _import.revoke(ref.read(handoffRevokeRunnerProvider)(), ids, '
+            'confirmedToken: t);',
+      ),
+      isEmpty,
+    );
   });
 
   test('handoff is free: no ProFeature or isUnlocked in handoff code', () {
@@ -436,16 +497,25 @@ List<String> providersHandoffHits(
 const _assertFleetReadOnlyHash =
     '3afb8e38315e5ca27c35696e492def16ec32325a673e1bfe3348b4bb2735ffbf';
 
+/// Pool members handoff code may call.
+/// - `execute`: every probe (rollout, revoke).
+/// - `verifyFreshKeyAuth` (Task 10, admitted on purpose): the new phone's
+///   real-login check. It is `disconnect(host.id)` then `execute`, so the
+///   pooled client of an earlier session can never count as proof (§1.7).
+///   `disconnect` itself stays refused.
+const _poolAllowedMembers = {'execute', 'verifyFreshKeyAuth'};
+
 /// Textual allowlist for handoff code's use of SshSessionPool (M60.2: hosts
-/// are reached only through `execute`). Comments and import lines are
-/// dropped, then:
-/// - every member access on `pool` / `_pool` (`.`, `?.`) must be
-///   `execute`, and a cascade (`..`) on it is refused;
+/// are reached only through [_poolAllowedMembers]). Comments and import
+/// lines are dropped, then:
+/// - every member access on `pool` / `_pool` (`.`, `?.`) must be in
+///   [_poolAllowedMembers], and a cascade (`..`) on it is refused;
 /// - every other `pool` / `_pool` token must be a declaration
 ///   (`SshSessionPool pool`) or the `_pool = pool` initializer, so the pool
 ///   cannot be copied to another name or passed on;
 /// - `SshSessionPool` may only appear as the type of `pool` / `_pool`;
-/// - a provider read must be followed by `.execute`.
+/// - a provider read must be followed by `.execute` (the verify runner gets
+///   the pool from providers.dart, never from a provider read in handoff).
 /// Limits: it reads text, not resolved types, so a pool reached under a name
 /// it never sees (a getter in another file, a dynamic call, a
 /// `noSuchMethod` trick) would pass. Comment stripping is textual too, so
@@ -468,7 +538,7 @@ List<String> poolAllowlistHits(String path, String source) {
   for (final m in RegExp(
     r'\b_?pool\s*(\?\.|\.\.?)\s*([A-Za-z_]\w*)',
   ).allMatches(src)) {
-    if (m[1] == '..' || m[2] != 'execute') {
+    if (m[1] == '..' || !_poolAllowedMembers.contains(m[2])) {
       hits.add('$path: ${m[0]}');
     }
   }
@@ -530,6 +600,37 @@ List<String> sealOverrideHits(String path, String source) {
     final args = source.substring(m.end, i);
     if (RegExp(r'\b(oldEph|iv)\s*:').hasMatch(args)) {
       hits.add('$path: sealHandoff with a test-only override');
+    }
+  }
+  return hits;
+}
+
+/// Calls to `.revoke(` in [source] that look like RevokeRunner.revoke: they
+/// pass one of its named arguments, or the file names RevokeRunner at all.
+/// The declaration (`Stream<RevokeProgress> revoke({`) is not a call.
+List<String> revokeRunHits(String path, String source) {
+  final hits = <String>[];
+  // Whole word: `handoffRevokeRunnerProvider` (how the screen hands a
+  // runner to the controller) does not count.
+  final namesRunner = RegExp(r'\bRevokeRunner\b').hasMatch(source);
+  for (final m in RegExp(r'\.\s*revoke\s*\(').allMatches(source)) {
+    var depth = 1;
+    var i = m.end;
+    while (i < source.length && depth > 0) {
+      final ch = source[i];
+      if (ch == '(') {
+        depth++;
+      } else if (ch == ')') {
+        depth--;
+      }
+      i++;
+    }
+    final args = source.substring(m.end, i);
+    final runnerArgs = RegExp(
+      r'\b(hosts|oldKeyPart|newKeyPart|peerLabel|peerKeyFp)\s*:',
+    ).hasMatch(args);
+    if (runnerArgs || namesRunner) {
+      hits.add('$path: calls revoke( on a RevokeRunner');
     }
   }
   return hits;

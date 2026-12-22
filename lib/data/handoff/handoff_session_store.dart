@@ -132,6 +132,18 @@ class HandoffSessionStore {
     }
   });
 
+  /// Uses up the live session: deletes it and returns true only when it has
+  /// not expired and its nonce is [n]. One step under the store's lock, so
+  /// two imports of files for one session cannot both get true.
+  Future<bool> takeIf(Uint8List n) => _serial(() async {
+    final live = await _current();
+    if (live == null || !_bytesEqual(live.n, n)) {
+      return false;
+    }
+    await _store.delete(kHandoffSessionStorageKey);
+    return true;
+  });
+
   Future<void> clear() =>
       _serial(() => _store.delete(kHandoffSessionStorageKey));
 

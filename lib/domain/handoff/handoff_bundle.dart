@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:kelola/domain/handoff/handoff_envelope.dart';
 import 'package:kelola/domain/handoff/handoff_payload.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
@@ -49,13 +51,17 @@ VaultPlaintext buildHandoffBundle({
   required String deviceId,
   required HandoffBundleInfo info,
 }) {
+  final Uint8List oldBlob;
   try {
-    parseSshPublicKey(info.oldKey);
+    oldBlob = parseSshPublicKey(info.oldKey);
   } on FormatException catch (e) {
     throw ArgumentError('oldKey is not an allowed key part: ${e.message}');
   }
   if (!_keyFpPattern.hasMatch(info.oldKeyFp)) {
     throw ArgumentError('oldKeyFp must be SHA256:<base64>');
+  }
+  if (info.oldKeyFp != sshKeyFingerprint(oldBlob)) {
+    throw ArgumentError('oldKeyFp is not the fingerprint of oldKey');
   }
   final kept = [
     for (final record in records)
@@ -102,17 +108,22 @@ HandoffBundleInfo parseHandoffInfo(VaultPlaintext plain) {
   final rollout = raw['rollout'];
   if (oldKey is! String ||
       oldLabel is! String ||
-      oldKeyFp is! String ||
+      (oldKeyFp != null && oldKeyFp is! String) ||
       rollout is! Map) {
     throw const HandoffFileDamaged('handoff info has wrong types');
   }
+  final Uint8List oldBlob;
   try {
-    parseSshPublicKey(oldKey);
+    oldBlob = parseSshPublicKey(oldKey);
   } on FormatException {
     throw const HandoffFileDamaged('oldKey is not a public key');
   }
-  if (!_keyFpPattern.hasMatch(oldKeyFp)) {
-    throw const HandoffFileDamaged('oldKeyFp is not a fingerprint');
+  // The fingerprint shown and logged is always derived from the key itself;
+  // a stated one that differs means the file is not what it claims.
+  final derivedFp = sshKeyFingerprint(oldBlob);
+  if (oldKeyFp is String &&
+      (!_keyFpPattern.hasMatch(oldKeyFp) || oldKeyFp != derivedFp)) {
+    throw const HandoffFileDamaged('oldKeyFp does not match oldKey');
   }
   final byName = {for (final r in RolloutResult.values) r.name: r};
   final results = <String, RolloutResult>{};
@@ -127,7 +138,7 @@ HandoffBundleInfo parseHandoffInfo(VaultPlaintext plain) {
   return HandoffBundleInfo(
     oldKey: oldKey,
     oldLabel: sanitizeDeviceLabel(oldLabel),
-    oldKeyFp: oldKeyFp,
+    oldKeyFp: derivedFp,
     rollout: results,
   );
 }

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kelola/data/device/device_label.dart';
 import 'package:kelola/data/handoff/handoff_session_store.dart';
 import 'package:kelola/data/handoff/handoff_share.dart';
+import 'package:kelola/data/handoff/incoming_handoff_file.dart';
 import 'package:kelola/data/ssh/openssh_ecdsa.dart';
 import 'package:kelola/domain/handoff/handoff_payload.dart';
 import 'package:kelola/domain/handoff/verification_code.dart';
@@ -88,4 +89,10 @@ final handoffQrSourceProvider = Provider<HandoffQrSource>((ref) {
 /// Share sheet for the sealed file. Tests swap the share call.
 final handoffFileSharerProvider = Provider<HandoffFileSharer>((ref) {
   return HandoffFileSharer();
+});
+
+/// Import file on the new phone's QR screen: the system picker (file bytes in
+/// memory, capped at the handoff file size). Tests swap it.
+final handoffFilePickerProvider = Provider<HandoffFilePicker>((ref) {
+  return const FilePickerHandoffFile();
 });

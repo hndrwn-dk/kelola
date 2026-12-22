@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kelola/data/handoff/handoff_session_store.dart';
+import 'package:kelola/data/handoff/incoming_handoff_file.dart';
 import 'package:kelola/design/kelola_components.dart';
 import 'package:kelola/design/kelola_theme.dart';
 import 'package:kelola/domain/handoff/handoff_payload.dart';
 import 'package:kelola/presentation/handoff/handoff_controller.dart';
+import 'package:kelola/presentation/handoff/handoff_import_screen.dart';
 import 'package:kelola/presentation/theme/kelola_theme.dart'
     show keyBackendLabel;
 import 'package:kelola/presentation/widgets/kelola_chrome.dart';
@@ -191,6 +193,26 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
     );
   }
 
+  /// Import file: for when the share sheet did not offer Kelola. The file
+  /// opens on the import screen; nothing is imported from here.
+  Future<void> _importFile() async {
+    final IncomingHandoffFile? file;
+    try {
+      file = await ref.read(handoffFilePickerProvider).pick();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the file picker.')),
+        );
+      }
+      return;
+    }
+    if (file == null || !mounted) {
+      return;
+    }
+    await Navigator.of(context).push(HandoffImportScreen.route(file));
+  }
+
   static String _countdown(Duration left) {
     final s = left.isNegative ? 0 : left.inSeconds;
     final mm = (s ~/ 60).toString().padLeft(2, '0');
@@ -278,9 +300,23 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
               style: KelolaType.mono(color: c.dim, size: 12),
             ),
             const SizedBox(height: 18),
-            OutlinedButton(
-              onPressed: _busy ? null : _copy,
-              child: const Text('Copy as text'),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy ? null : _copy,
+                    child: const Text('Copy as text'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // For when the share sheet did not open the file in Kelola.
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy ? null : _importFile,
+                    child: const Text('Import file'),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             Align(

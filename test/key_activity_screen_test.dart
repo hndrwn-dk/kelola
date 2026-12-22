@@ -10,6 +10,7 @@ import 'package:kelola/domain/entitlement/entitlement.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
 import 'package:kelola/presentation/handoff/old_phone_handoff.dart';
 import 'package:kelola/presentation/handoff/key_activity_screen.dart';
+import 'package:kelola/presentation/handoff/new_phone_import.dart';
 import 'package:kelola/presentation/handoff_routes.dart';
 import 'package:kelola/presentation/screens/settings_screen.dart';
 import 'package:kelola/providers.dart';
@@ -111,11 +112,22 @@ void main() {
   test('key activity words cover every stored value', () {
     expect(keyActivityRoleWords('old'), 'Old phone');
     expect(keyActivityRoleWords('new'), 'New phone');
-    expect(keyActivityActionWords('rollout'), 'Add key');
-    expect(keyActivityActionWords('bundle'), 'Send file');
+    expect(keyActivityActionWords('rollout', 'old'), 'Add key');
+    // The bundle action reads by role: the old phone sends the file, the
+    // new phone opens it.
+    final bundleWords = {
+      for (final role in ['old', 'new'])
+        role: keyActivityActionWords('bundle', role),
+    };
+    expect(bundleWords, {'old': 'Send file', 'new': 'Open file'});
+    expect(keyActivityActionWords('verify', 'new'), 'Check login');
+    expect(keyActivityActionWords('revoke', 'new'), 'Remove old key');
     for (final r in [
       ...RolloutResult.values.map((v) => v.name),
       ...OldPhoneEventResult.values.map((v) => v.name),
+      ...NewPhoneEventResult.values.map((v) => v.name),
+      ...VerifyResult.values.map((v) => v.name),
+      ...RevokeResult.values.map((v) => v.name),
     ]) {
       final words = keyActivityResultWords(r);
       expect(words, isNot(r), reason: r);
@@ -125,7 +137,15 @@ void main() {
     expect(keyActivityResultWords('dismissed'), 'Not sent');
     // A value from a newer build shows as stored rather than vanishing.
     expect(keyActivityResultWords('someFutureValue'), 'someFutureValue');
-    expect(keyActivityActionWords('someFutureAction'), 'someFutureAction');
+    expect(keyActivityResultWords('imported'), 'File imported');
+    expect(
+      keyActivityResultWords('refusedNoNewKey'),
+      "Kept: this phone's key is not in that file",
+    );
+    expect(
+      keyActivityActionWords('someFutureAction', 'new'),
+      'someFutureAction',
+    );
   });
 
   group('KeyActivityScreen', () {

@@ -1,11 +1,20 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
 /// The `type base64` part of an OpenSSH public key line, for the three key
 /// types handoff accepts. No comment, no options, no newline.
 final RegExp kHandoffKeyPartPattern = RegExp(
   r'^(ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ssh-ed25519) [A-Za-z0-9+/]+={0,2}$',
 );
+
+/// `SHA256:<base64 without padding>` of a public-key [blob], the form
+/// `ssh-keygen -l` prints.
+String sshKeyFingerprint(List<int> blob) {
+  final b64 = base64.encode(sha256.convert(blob).bytes).replaceAll('=', '');
+  return 'SHA256:$b64';
+}
 
 /// Parses [keyPart] (`type base64`) and returns the decoded public-key blob.
 ///
