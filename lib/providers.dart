@@ -17,6 +17,7 @@ import 'package:kelola/data/secrets/flutter_secure_secret_store.dart';
 import 'package:kelola/data/secrets/secret_store.dart';
 import 'package:kelola/data/db/tunnel_repository.dart';
 import 'package:kelola/data/handoff/handoff_event_log.dart';
+import 'package:kelola/data/handoff/revoke_runner.dart';
 import 'package:kelola/data/handoff/rollout_runner.dart';
 import 'package:kelola/data/handoff/verify_runner.dart';
 import 'package:kelola/data/app_lock/app_lock_port.dart';
@@ -545,6 +546,15 @@ final handoffRolloutRunnerProvider = Provider<RolloutRunner Function()>((ref) {
 /// the pool never reaches lib/presentation/handoff.
 final handoffVerifyRunnerProvider = Provider<VerifyRunner Function()>((ref) {
   return () => VerifyRunner(
+        pool: ref.read(sessionPoolProvider),
+        log: ref.read(handoffEventLogProvider),
+      );
+});
+
+/// M60.2 new phone: a fresh revoke runner over the session pool. Same
+/// reason as the runners above; `NewPhoneImport.revoke` is its only caller.
+final handoffRevokeRunnerProvider = Provider<RevokeRunner Function()>((ref) {
+  return () => RevokeRunner(
         pool: ref.read(sessionPoolProvider),
         log: ref.read(handoffEventLogProvider),
       );

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kelola/data/handoff/incoming_handoff_file.dart';
+import 'package:kelola/data/handoff/revoke_runner.dart';
 import 'package:kelola/data/handoff/verify_runner.dart';
 import 'package:kelola/data/ssh/openssh_ecdsa.dart';
 import 'package:kelola/design/kelola_components.dart';
@@ -53,7 +54,11 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
   String? _importError;
   String? _ownKeyPart;
   final Map<String, VerifyProgress> _progress = {};
-  final List<StreamSubscription<VerifyProgress>> _subs = [];
+  final List<StreamSubscription<Object?>> _subs = [];
+
+  /// Revoke: verified hosts start selected; the user can leave some out.
+  final Set<String> _revokeUnpicked = {};
+  final Map<String, RevokeProgress> _revokeProgress = {};
 
   /// Host-key prompts for hosts with no pin run one at a time.
   Future<void> _tofuQueue = Future<void>.value();
@@ -276,6 +281,106 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
     }
   }
 
+  bool get _revoking =>
+      _revokeProgress.values.any((p) => p.state != RevokeState.done);
+
+  /// Verified hosts the revoke section lists, in import order.
+  List<HandoffImportedHost> _revokeCandidates() => [
+    for (final h in _import.importedHosts)
+      if (_import.isVerified(h.host.id)) h,
+  ];
+
+  /// Not sent again once the old key is known to be gone.
+  bool _revokeDone(String hostId) {
+    final r = _import.revokeResults[hostId];
+    return r == RevokeResult.revoked || r == RevokeResult.notPresent;
+  }
+
+  List<HandoffImportedHost> _revokePicked() => [
+    for (final h in _revokeCandidates())
+      if (!h.host.readOnly &&
+          !_revokeUnpicked.contains(h.host.id) &&
+          !_revokeDone(h.host.id))
+        h,
+  ];
+
+  /// Typed old label, then a fresh presence prompt (in the controller),
+  /// then at most four hosts at once. Read-only hosts are never offered.
+  Future<void> _confirmRevoke(List<Host> hosts) async {
+    final info = _import.info;
+    final own = _ownKeyPart;
+    if (info == null || own == null || hosts.isEmpty || _revoking) {
+      return;
+    }
+    final label = info.oldLabel;
+    final names = hosts.map((h) => h.alias).join(', ');
+    var confirmed = false;
+    await showModalBottomSheet<void>(
+      context: context,
+      isDismissible: false,
+      enableDrag: false,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => KelolaSheet(
+        child: DestructiveConfirmSheet(
+          title: hosts.length == 1
+              ? "Remove the old phone's key from ${hosts.single.alias}?"
+              : "Remove the old phone's key from ${hosts.length} hosts?",
+          consequence:
+              '$label will no longer log in to these hosts. This phone\'s '
+              'key stays. A host is left as it is if this phone\'s key is '
+              'not in its key file.',
+          warning: '${info.oldKeyFp}\n$names',
+          confirmToken: label,
+          onConfirmed: () => confirmed = true,
+        ),
+      ),
+    );
+    if (!confirmed || !mounted) {
+      return;
+    }
+    final Stream<RevokeProgress> stream;
+    try {
+      stream = await _import.revoke(
+        ref.read(handoffRevokeRunnerProvider)(),
+        [for (final h in hosts) h.id],
+        confirmedToken: label,
+        ownKeyPart: own,
+        signer: ref.read(hardwareSignerProvider),
+      );
+    } on HandoffRevokeNotVerified {
+      _snack('Only hosts checked in this session can be changed.');
+      return;
+    } catch (_) {
+      _snack('Not confirmed. Nothing was sent.');
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      for (final h in hosts) {
+        _revokeProgress[h.id] = RevokeProgress(
+          hostId: h.id,
+          state: RevokeState.queued,
+        );
+      }
+    });
+    final sub = stream.listen((p) {
+      if (mounted) {
+        setState(() => _revokeProgress[p.hostId] = p);
+      }
+    }, onError: (Object _) {});
+    _subs.add(sub);
+  }
+
+  void _snack(String text) {
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final error = _error;
@@ -476,7 +581,137 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
         ),
         const SizedBox(height: 6),
       ],
+      ..._revokeSection(context),
     ];
+  }
+
+  /// Offered only once a host is verified in this session; lists only
+  /// verified hosts. Never runs on its own.
+  List<Widget> _revokeSection(BuildContext context) {
+    final candidates = _revokeCandidates();
+    final info = _import.info;
+    if (candidates.isEmpty || info == null || _ownKeyPart == null) {
+      return const [];
+    }
+    final c = context.kc;
+    final picked = _revokePicked();
+    final busy = _busy || _revoking;
+    return [
+      const SizedBox(height: 14),
+      const SectionSlab("Remove the old phone's key"),
+      const SizedBox(height: 6),
+      Text(
+        'Only hosts where this phone just logged in are listed. Removing '
+        'the key from ${info.oldLabel} stops it logging in there.',
+        style: KelolaType.body(color: c.muted, size: 13),
+      ),
+      const SizedBox(height: 8),
+      for (final h in candidates) ...[
+        _RevokeRow(
+          host: h.host,
+          progress: _revokeProgress[h.host.id],
+          result: _import.revokeResults[h.host.id],
+          picked: picked.contains(h),
+          enabled: !busy,
+          onToggle: () => setState(() {
+            if (!_revokeUnpicked.remove(h.host.id)) {
+              _revokeUnpicked.add(h.host.id);
+            }
+          }),
+          onRevokeOne: () => _confirmRevoke([h.host]),
+          done: _revokeDone(h.host.id),
+        ),
+        const SizedBox(height: 6),
+      ],
+      const SizedBox(height: 8),
+      KelolaPrimaryButton(
+        label: picked.length == 1
+            ? 'Remove old key from 1 host'
+            : 'Remove old key from ${picked.length} hosts',
+        onTap: busy || picked.isEmpty
+            ? null
+            : () => _confirmRevoke([for (final h in picked) h.host]),
+      ),
+    ];
+  }
+}
+
+class _RevokeRow extends StatelessWidget {
+  const _RevokeRow({
+    required this.host,
+    required this.progress,
+    required this.result,
+    required this.picked,
+    required this.enabled,
+    required this.onToggle,
+    required this.onRevokeOne,
+    required this.done,
+  });
+
+  final Host host;
+  final RevokeProgress? progress;
+
+  /// From the controller: the last revoke result in this session.
+  final RevokeResult? result;
+  final bool picked;
+  final bool enabled;
+  final VoidCallback onToggle;
+  final VoidCallback onRevokeOne;
+  final bool done;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = progress;
+    final running = p != null && p.state != RevokeState.done;
+    final r = result;
+    final HealthStatus status;
+    final String pill;
+    String? detail;
+    if (running) {
+      status = HealthStatus.unknown;
+      pill = p.state == RevokeState.running ? 'Removing' : 'Waiting';
+    } else if (r != null) {
+      detail = revokeResultCopy(r);
+      (status, pill) = switch (r) {
+        RevokeResult.revoked => (HealthStatus.healthy, 'Removed'),
+        RevokeResult.notPresent => (HealthStatus.unknown, 'Not there'),
+        RevokeResult.refusedNoNewKey => (HealthStatus.warning, 'Kept'),
+        RevokeResult.unreachable => (HealthStatus.warning, 'Unreachable'),
+        RevokeResult.failed => (HealthStatus.failed, 'Failed'),
+        RevokeResult.symlink ||
+        RevokeResult.notWritable ||
+        RevokeResult.oldKeyHasOptions ||
+        RevokeResult.readOnlyHost => (HealthStatus.warning, 'Remove by hand'),
+      };
+    } else if (host.readOnly) {
+      status = HealthStatus.warning;
+      pill = 'Remove by hand';
+      detail = revokeResultCopy(RevokeResult.readOnlyHost);
+    } else {
+      status = HealthStatus.unknown;
+      pill = picked ? 'Selected' : 'Left out';
+    }
+    final canPick = enabled && !running && !host.readOnly && !done;
+    return ServiceRow(
+      key: ValueKey('handoff-revoke-${host.id}'),
+      risk: RiskLevel.destructive,
+      status: status,
+      name: host.alias,
+      meta: '${host.username}@${host.address}:${host.port}',
+      detail: detail,
+      pillText: pill,
+      pillStatus: status,
+      onTap: canPick ? onToggle : null,
+      footer: canPick
+          ? Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: KelolaTextAction(
+                label: 'Remove from this host',
+                onPressed: onRevokeOne,
+              ),
+            )
+          : null,
+    );
   }
 }
 

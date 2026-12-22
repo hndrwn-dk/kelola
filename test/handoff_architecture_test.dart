@@ -121,6 +121,8 @@ void main() {
       'lib/data/handoff/rollout_runner.dart',
       // Task 10: the new phone's verify runner gets the pool here too.
       'lib/data/handoff/verify_runner.dart',
+      // Task 11: the new phone's revoke runner, the same way.
+      'lib/data/handoff/revoke_runner.dart',
     };
     final src = File(p.join(lib, 'providers.dart')).readAsStringSync();
     String typesOf(String path) => File(p.join(root, path)).readAsStringSync();
@@ -199,6 +201,11 @@ void main() {
     // The new phone's verify (Task 10) is the one verifyFreshKeyAuth caller.
     final verify = File(p.join(lib, 'data', 'handoff', 'verify_runner.dart'));
     expect(verify.readAsStringSync(), contains('_pool.verifyFreshKeyAuth('));
+    // The revoke (Task 11) reaches hosts only through execute.
+    final revoke = File(p.join(lib, 'data', 'handoff', 'revoke_runner.dart'));
+    final revokeSrc = revoke.readAsStringSync();
+    expect(revokeSrc, contains('_pool.execute('));
+    expect(revokeSrc, isNot(contains('verifyFreshKeyAuth')));
   });
 
   test('the pool allowlist check catches other members and aliases', () {
@@ -308,6 +315,49 @@ class R {
       isNotEmpty,
     );
     expect(rolloutRunHits('x.dart', 'f(p) => p.run(sftp);'), isEmpty);
+  });
+
+  test('only new_phone_import.dart starts a revoke', () {
+    // The verified-host check, the typed label and the presence prompt live
+    // in NewPhoneImport.revoke; a second caller of RevokeRunner.revoke would
+    // skip them.
+    const owner = 'lib/presentation/handoff/new_phone_import.dart';
+    final hits = <String>[];
+    for (final f in allLibFiles()) {
+      final path = rel(f.path);
+      if (path == owner) {
+        continue;
+      }
+      hits.addAll(revokeRunHits(path, f.readAsStringSync()));
+    }
+    expect(hits, isEmpty, reason: hits.join('\n'));
+    expect(
+      revokeRunHits('o.dart', File(p.join(root, owner)).readAsStringSync()),
+      hasLength(1),
+    );
+    // Negative fixtures: the check catches a direct call in any shape.
+    expect(
+      revokeRunHits('x.dart', 'f(r) => r.revoke(hosts: h, oldKeyPart: o);'),
+      isNotEmpty,
+    );
+    expect(
+      revokeRunHits('x.dart', 'f(r) => r\n    .revoke(\n  newKeyPart: k,\n);'),
+      isNotEmpty,
+    );
+    expect(
+      revokeRunHits('x.dart', 'f(RevokeRunner r) => r.revoke(a);'),
+      isNotEmpty,
+    );
+    expect(revokeRunHits('x.dart', 'f(t) => t.revoke(token);'), isEmpty);
+    // The screen passes a runner from the provider to the controller.
+    expect(
+      revokeRunHits(
+        'x.dart',
+        'f() => _import.revoke(ref.read(handoffRevokeRunnerProvider)(), ids, '
+            'confirmedToken: t);',
+      ),
+      isEmpty,
+    );
   });
 
   test('handoff is free: no ProFeature or isUnlocked in handoff code', () {
@@ -550,6 +600,37 @@ List<String> sealOverrideHits(String path, String source) {
     final args = source.substring(m.end, i);
     if (RegExp(r'\b(oldEph|iv)\s*:').hasMatch(args)) {
       hits.add('$path: sealHandoff with a test-only override');
+    }
+  }
+  return hits;
+}
+
+/// Calls to `.revoke(` in [source] that look like RevokeRunner.revoke: they
+/// pass one of its named arguments, or the file names RevokeRunner at all.
+/// The declaration (`Stream<RevokeProgress> revoke({`) is not a call.
+List<String> revokeRunHits(String path, String source) {
+  final hits = <String>[];
+  // Whole word: `handoffRevokeRunnerProvider` (how the screen hands a
+  // runner to the controller) does not count.
+  final namesRunner = RegExp(r'\bRevokeRunner\b').hasMatch(source);
+  for (final m in RegExp(r'\.\s*revoke\s*\(').allMatches(source)) {
+    var depth = 1;
+    var i = m.end;
+    while (i < source.length && depth > 0) {
+      final ch = source[i];
+      if (ch == '(') {
+        depth++;
+      } else if (ch == ')') {
+        depth--;
+      }
+      i++;
+    }
+    final args = source.substring(m.end, i);
+    final runnerArgs = RegExp(
+      r'\b(hosts|oldKeyPart|newKeyPart|peerLabel|peerKeyFp)\s*:',
+    ).hasMatch(args);
+    if (runnerArgs || namesRunner) {
+      hits.add('$path: calls revoke( on a RevokeRunner');
     }
   }
   return hits;

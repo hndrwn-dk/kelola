@@ -5,16 +5,21 @@ import 'package:kelola/data/db/host_repository.dart';
 import 'package:kelola/data/handoff/handoff_event_log.dart';
 import 'package:kelola/data/handoff/handoff_session_store.dart';
 import 'package:kelola/data/handoff/incoming_handoff_file.dart';
+import 'package:kelola/data/handoff/revoke_runner.dart';
 import 'package:kelola/data/handoff/verify_runner.dart';
+import 'package:kelola/data/keystore/hardware_signer.dart';
 import 'package:kelola/data/ssh/host_key_policy.dart';
+import 'package:kelola/data/ssh/openssh_ecdsa.dart';
 import 'package:kelola/data/vault/vault_store.dart';
 import 'package:kelola/domain/handoff/handoff_bundle.dart';
 import 'package:kelola/domain/handoff/handoff_envelope.dart';
 import 'package:kelola/domain/handoff/handoff_import.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
 import 'package:kelola/domain/hosts/host.dart';
+import 'package:kelola/domain/risk/risk_level.dart';
 import 'package:kelola/domain/vault/vault.dart';
 import 'package:kelola/domain/vault/vault_backup.dart';
+import 'package:kelola/presentation/destructive_auth.dart';
 
 /// M60.2 new phone (§3.9, §3.10): one received handoff file, from opening it
 /// to checking each host. The file-code gate lives here, not only in the UI:
@@ -85,6 +90,48 @@ class HandoffSessionGone implements Exception {
   String toString() => 'HandoffSessionGone';
 }
 
+/// [NewPhoneImport.revoke] was asked for a host that no real login with
+/// this phone's key verified in this session (or for no host at all).
+class HandoffRevokeNotVerified implements Exception {
+  const HandoffRevokeNotVerified(this.hostIds);
+
+  final Set<String> hostIds;
+
+  @override
+  String toString() => 'HandoffRevokeNotVerified(${hostIds.length})';
+}
+
+/// [NewPhoneImport.revoke] got a typed token other than the old phone's
+/// label.
+class HandoffRevokeTokenMismatch implements Exception {
+  const HandoffRevokeTokenMismatch();
+
+  @override
+  String toString() => 'HandoffRevokeTokenMismatch';
+}
+
+/// Plain words for each revoke outcome on the new phone (§3.11).
+String revokeResultCopy(RevokeResult r) {
+  return switch (r) {
+    RevokeResult.revoked => 'Old key removed',
+    RevokeResult.notPresent =>
+      'The old key was not on this host. Nothing changed.',
+    RevokeResult.symlink =>
+      'The key file is a link. Nothing changed. Remove the old key by hand.',
+    RevokeResult.notWritable =>
+      'The key file is not writable. Nothing changed. Remove the old key '
+          'by hand.',
+    RevokeResult.refusedNoNewKey =>
+      "Kept: this phone's key is not in that file",
+    RevokeResult.oldKeyHasOptions =>
+      'The old key has options on this host. Remove it by hand.',
+    RevokeResult.failed =>
+      'Could not remove the old key. Try again, or remove it by hand.',
+    RevokeResult.readOnlyHost => 'Read-only host. Remove the old key by hand.',
+    RevokeResult.unreachable => 'Could not reach the host. Try again.',
+  };
+}
+
 /// One received file. Single use: a new file makes a new controller.
 class NewPhoneImport {
   NewPhoneImport({
@@ -113,6 +160,10 @@ class NewPhoneImport {
   bool _imported = false;
   List<HandoffImportedHost> _importedHosts = const [];
   final Map<String, VerifyResult> _verify = {};
+  final Map<String, RevokeResult> _revoke = {};
+
+  /// This phone's device key fingerprint the opened file was sealed to.
+  String? _ownKeyFp;
 
   /// The file is open (decrypted) and not yet imported or discarded.
   bool get isOpen => _opened != null;
@@ -142,6 +193,9 @@ class NewPhoneImport {
   };
 
   bool isVerified(String hostId) => _verify[hostId] == VerifyResult.verified;
+
+  /// Host id → the last revoke result in this session.
+  Map<String, RevokeResult> get revokeResults => Map.unmodifiable(_revoke);
 
   /// Opens [file] with the live setup session. Returns null when it opened
   /// (the plaintext is then held for the code compare), or why not.
@@ -196,6 +250,7 @@ class NewPhoneImport {
     _opened = opened;
     _info = info;
     _fileCode = opened.fileCode;
+    _ownKeyFp = ownKeyFp;
     return null;
   }
 
@@ -328,6 +383,74 @@ class NewPhoneImport {
         });
   }
 
+  /// Removes the old phone's key from [hostIds] (spec §3.11). Never
+  /// automatic: the screen calls it after the user typed the old phone's
+  /// label in the confirm sheet. In order, and before anything is sent:
+  /// - every id must be [isVerified] now (a real key login with this
+  ///   phone's key in this session), else [HandoffRevokeNotVerified];
+  /// - [confirmedToken] must be the old phone's label exactly, else
+  ///   [HandoffRevokeTokenMismatch];
+  /// - [ownKeyPart] must be the key the file was sealed to (the script keeps
+  ///   the file only if that key stays in it), else [ArgumentError];
+  /// - a fresh presence prompt on [signer]; a refusal is rethrown.
+  /// Host rows are read again from this phone, so a read-only host is
+  /// never sent.
+  Future<Stream<RevokeProgress>> revoke(
+    RevokeRunner runner,
+    Iterable<String> hostIds, {
+    required String confirmedToken,
+    required String ownKeyPart,
+    required HardwareSigner signer,
+  }) async {
+    final ids = hostIds.toSet();
+    final info = _info;
+    final notVerified = {
+      for (final id in ids)
+        if (!isVerified(id)) id,
+    };
+    if (!_imported || info == null || ids.isEmpty || notVerified.isNotEmpty) {
+      throw HandoffRevokeNotVerified(notVerified);
+    }
+    if (confirmedToken != info.oldLabel) {
+      throw const HandoffRevokeTokenMismatch();
+    }
+    if (_keyPartFp(ownKeyPart) != _ownKeyFp || ownKeyPart == info.oldKey) {
+      throw ArgumentError('ownKeyPart is not this phone\'s key');
+    }
+    final byId = {for (final h in await _hosts.list()) h.id: h};
+    final hosts = <Host>[];
+    for (final id in ids) {
+      final h = byId[id];
+      if (h == null) {
+        throw HandoffRevokeNotVerified({id});
+      }
+      hosts.add(h);
+    }
+    await requireDestructivePresence(
+      signer,
+      risk: RiskLevel.destructive,
+      reason: "Remove the old phone's key from your hosts",
+    );
+    for (final id in ids) {
+      _revoke.remove(id);
+    }
+    return runner
+        .revoke(
+          hosts: hosts,
+          oldKeyPart: info.oldKey,
+          newKeyPart: ownKeyPart,
+          peerLabel: info.oldLabel,
+          peerKeyFp: info.oldKeyFp,
+        )
+        .map((p) {
+          final result = p.result;
+          if (p.state == RevokeState.done && result != null) {
+            _revoke[p.hostId] = result;
+          }
+          return p;
+        });
+  }
+
   /// Drops the opened plaintext and the code confirmation.
   void discard() {
     _opened = null;
@@ -336,6 +459,20 @@ class NewPhoneImport {
     if (!_imported) {
       _session = null;
     }
+  }
+}
+
+/// `SHA256:…` of an OpenSSH `type base64` key part, or null when it does
+/// not parse.
+String? _keyPartFp(String keyPart) {
+  final parts = keyPart.split(' ');
+  if (parts.length != 2) {
+    return null;
+  }
+  try {
+    return OpensshEcdsaP256.fingerprintSha256(base64Decode(parts[1]));
+  } on FormatException {
+    return null;
   }
 }
 

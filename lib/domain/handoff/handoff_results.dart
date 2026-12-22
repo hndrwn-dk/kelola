@@ -28,4 +28,10 @@ enum RevokeResult {
   /// nothing was changed; the user removes it by hand.
   oldKeyHasOptions,
   failed,
+
+  /// Never sent: the pool refuses a destructive probe on a read-only host.
+  readOnlyHost,
+
+  /// No connection, or it timed out. Nothing is known to have changed.
+  unreachable,
 }

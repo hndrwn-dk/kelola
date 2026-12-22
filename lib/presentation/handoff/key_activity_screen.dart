@@ -79,6 +79,8 @@ String keyActivityRoleWords(String role) =>
 String keyActivityActionWords(String action) => switch (action) {
   'rollout' => 'Add key',
   'bundle' => 'Send file',
+  'verify' => 'Check login',
+  'revoke' => 'Remove old key',
   _ => action,
 };
 

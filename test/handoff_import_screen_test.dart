@@ -12,6 +12,7 @@ import 'package:kelola/data/device/device_label.dart';
 import 'package:kelola/data/handoff/handoff_event_log.dart';
 import 'package:kelola/data/handoff/handoff_session_store.dart';
 import 'package:kelola/data/handoff/incoming_handoff_file.dart';
+import 'package:kelola/data/handoff/revoke_runner.dart';
 import 'package:kelola/data/handoff/verify_runner.dart';
 import 'package:kelola/data/secrets/secret_store.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
@@ -52,7 +53,8 @@ void main() {
   late MemorySecretStore secrets;
   late DateTime now;
   late HandoffSessionStore sessions;
-  late FakeVerifyPool pool;
+  late FakeHandoffPool pool;
+  late FakePresenceSigner signer;
   late List<String> clipboard;
   const incoming = MethodChannel(kIncomingFileChannelName);
 
@@ -61,7 +63,8 @@ void main() {
     secrets = MemorySecretStore();
     now = DateTime.utc(2026, 12, 22, 9);
     sessions = HandoffSessionStore(secrets, now: () => now);
-    pool = FakeVerifyPool(phone.hosts, (_) async => VerifyResult.verified);
+    pool = FakeHandoffPool(phone.hosts, (_) async => VerifyResult.verified);
+    signer = FakePresenceSigner(events: pool.events);
     clipboard = [];
   });
 
@@ -111,6 +114,10 @@ void main() {
           handoffVerifyRunnerProvider.overrideWithValue(
             () => VerifyRunner(pool: pool, log: HandoffEventLog(phone.db)),
           ),
+          handoffRevokeRunnerProvider.overrideWithValue(
+            () => RevokeRunner(pool: pool, log: HandoffEventLog(phone.db)),
+          ),
+          hardwareSignerProvider.overrideWithValue(signer),
           if (picker != null)
             handoffFilePickerProvider.overrideWithValue(picker),
         ],
@@ -392,6 +399,159 @@ void main() {
       await settle(tester);
       expect(picker.calls, 1);
       expect(find.byType(HandoffImportScreen), findsNothing);
+    });
+  });
+  group('revoke the old key (Task 11)', () {
+    Finder revokeRow(String id) => find.byKey(ValueKey('handoff-revoke-$id'));
+
+    Future<void> importAndCheck(WidgetTester tester) async {
+      pool.behaviour = (h) async {
+        if (h.id == 'db') {
+          throw SSHAuthFailError('denied');
+        }
+        return VerifyResult.verified;
+      };
+      final bytes = await sealed(
+        tester,
+        records: [
+          hostRecord('web'),
+          hostRecord('db', address: '10.0.0.2'),
+          hostRecord('ro', address: '10.0.0.3', readOnly: true),
+        ],
+        rollout: {
+          'web': RolloutResult.added,
+          'db': RolloutResult.added,
+          'ro': RolloutResult.readOnlyHost,
+        },
+      );
+      await pumpApp(tester);
+      await openScreen(tester, IncomingHandoffFile.fromBytes(bytes));
+      await tester.tap(find.text('Codes match'));
+      await settle(tester);
+      await tester.tap(find.text('Import'));
+      await settle(tester, 12);
+    }
+
+    /// The section sits below the verify rows in a lazy list.
+    Future<void> scrollToRevoke(WidgetTester tester) async {
+      final button = find.textContaining('Remove old key from');
+      await tester.scrollUntilVisible(
+        button,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> openSheet(WidgetTester tester) async {
+      await scrollToRevoke(tester);
+      await tester.tap(find.text('Remove old key from 1 host'));
+      await tester.pumpAndSettle();
+    }
+
+    FilledButton confirmButton(WidgetTester tester) => tester.widget(
+      find.ancestor(
+        of: find.text('Confirm'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+
+    testWidgets('only verified hosts are listed; the sheet asks for the old '
+        'label, then presence, then one host is sent', (tester) async {
+      await importAndCheck(tester);
+      // The old phone could not add the key to the read-only host; the user
+      // added it by hand, then checked it here.
+      final checkRo = find.descendant(
+        of: find.byKey(const ValueKey('handoff-verify-ro')),
+        matching: find.text('Check now'),
+      );
+      await tester.ensureVisible(checkRo);
+      await tester.pumpAndSettle();
+      await tester.tap(checkRo);
+      await settle(tester);
+      await scrollToRevoke(tester);
+      expect(revokeRow('web'), findsOneWidget);
+      expect(revokeRow('ro'), findsOneWidget);
+      // Not verified: never offered.
+      expect(revokeRow('db'), findsNothing);
+      // The read-only host is listed but never selected.
+      expect(
+        find.descendant(
+          of: revokeRow('ro'),
+          matching: find.text('Read-only host. Remove the old key by hand.'),
+        ),
+        findsOneWidget,
+      );
+      expect(pool.execCalls, isEmpty);
+
+      await openSheet(tester);
+      expect(find.text("Remove the old phone's key from web?"), findsOneWidget);
+      expect(find.textContaining('Pixel 7a', findRichText: true), findsWidgets);
+      await tester.enterText(find.byType(TextField), 'Pixel 7');
+      await tester.pump();
+      expect(confirmButton(tester).onPressed, isNull);
+      expect(signer.calls, 0);
+
+      await tester.enterText(find.byType(TextField), 'Pixel 7a');
+      await tester.pump();
+      expect(confirmButton(tester).onPressed, isNotNull);
+      await tester.tap(find.text('Confirm'));
+      await settle(tester);
+
+      expect(signer.calls, 1);
+      expect(pool.events, ['presence', 'execute:web']);
+      expect(pool.execCalls.map((c) => c.host.id), ['web']);
+      expect(
+        find.descendant(of: revokeRow('web'), matching: _pill('Removed')),
+        findsOneWidget,
+      );
+      final rows = (await tester.runAsync(phone.log.list))!
+          .where((r) => r.action == 'revoke')
+          .map((r) => '${r.hostId}:${r.result}')
+          .toList();
+      expect(rows, ['web:revoked']);
+    });
+
+    testWidgets('a refused presence prompt sends nothing', (tester) async {
+      signer.refuse = true;
+      await importAndCheck(tester);
+      await openSheet(tester);
+      await tester.enterText(find.byType(TextField), 'Pixel 7a');
+      await tester.pump();
+      await tester.tap(find.text('Confirm'));
+      await settle(tester);
+      expect(signer.calls, 1);
+      expect(pool.execCalls, isEmpty);
+      expect(find.text('Not confirmed. Nothing was sent.'), findsOneWidget);
+    });
+
+    testWidgets('Cancel on the sheet asks nothing and sends nothing', (
+      tester,
+    ) async {
+      await importAndCheck(tester);
+      await openSheet(tester);
+      await tester.tap(find.text('Cancel'));
+      await settle(tester);
+      expect(signer.calls, 0);
+      expect(pool.execCalls, isEmpty);
+    });
+
+    testWidgets('nothing to revoke until a host is verified', (tester) async {
+      pool.behaviour = (_) async => throw SSHAuthFailError('denied');
+      final bytes = await sealed(
+        tester,
+        records: [hostRecord('web')],
+        rollout: {'web': RolloutResult.added},
+      );
+      await pumpApp(tester);
+      await openScreen(tester, IncomingHandoffFile.fromBytes(bytes));
+      await tester.tap(find.text('Codes match'));
+      await settle(tester);
+      await tester.tap(find.text('Import'));
+      await settle(tester, 12);
+      expect(revokeRow('web'), findsNothing);
+      expect(find.textContaining('Remove old key from'), findsNothing);
     });
   });
 }

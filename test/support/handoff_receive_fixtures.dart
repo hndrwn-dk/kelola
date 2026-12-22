@@ -18,7 +18,9 @@ import 'package:kelola/domain/handoff/handoff_envelope.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
 import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/probes/handoff_probes.dart';
+import 'package:kelola/domain/files/sftp_port.dart';
 import 'package:kelola/domain/probes/probe.dart';
+import 'package:kelola/domain/probes/probe_scope.dart';
 import 'package:kelola/domain/vault/vault.dart';
 
 import 'fakes.dart';
@@ -192,6 +194,92 @@ class FakeVerifyPool extends SshSessionPool {
       return await behaviour(host) as T;
     } finally {
       inFlight--;
+    }
+  }
+}
+
+typedef RevokeBehaviour = Future<RevokeResult> Function(Host host);
+
+class RevokeExecCall {
+  RevokeExecCall(this.host, this.probe, this.stdinBytes, this.scope);
+
+  final Host host;
+  final Probe<dynamic> probe;
+  final List<int>? stdinBytes;
+  final ProbeScope scope;
+}
+
+/// [FakeVerifyPool] that also takes the revoke probe through [execute]. It
+/// records every call (before any check, so a host that should never be
+/// sent still shows up), the stdin and the most calls in flight. [events]
+/// (shared with [FakePresenceSigner]) records the order of presence and
+/// execute.
+class FakeHandoffPool extends FakeVerifyPool {
+  FakeHandoffPool(
+    super.repo,
+    super.behaviour, {
+    RevokeBehaviour? revoke,
+    List<String>? events,
+  }) : revoke = revoke ?? ((_) async => RevokeResult.revoked),
+       events = events ?? <String>[];
+
+  RevokeBehaviour revoke;
+  final List<String> events;
+  final execCalls = <RevokeExecCall>[];
+  int execInFlight = 0;
+  int execMaxInFlight = 0;
+
+  @override
+  Future<T> execute<T>(
+    Host host,
+    Probe<T> probe, {
+    HostFacts? facts,
+    UnknownHostKeyHandler? onUnknownHostKey,
+    void Function(int done, int? total)? onProgress,
+    TransferCancel? cancel,
+    ProbeScope scope = ProbeScope.host,
+    List<int>? stdinBytes,
+  }) async {
+    execCalls.add(RevokeExecCall(host, probe, stdinBytes, scope));
+    events.add('execute:${host.id}');
+    if (probe is! HandoffRevokeProbe) {
+      throw StateError('only HandoffRevokeProbe is expected');
+    }
+    if (host.readOnly) {
+      // As the real pool does for any non-read probe.
+      throw ReadOnlyViolation(probe);
+    }
+    execInFlight++;
+    if (execInFlight > execMaxInFlight) {
+      execMaxInFlight = execInFlight;
+    }
+    try {
+      return await revoke(host) as T;
+    } finally {
+      execInFlight--;
+    }
+  }
+}
+
+/// Presence prompt that counts calls and can be refused, like a cancelled
+/// biometric prompt. Anything else on the signer fails the test.
+class FakePresenceSigner extends NoSshSigner {
+  FakePresenceSigner({List<String>? events}) : events = events ?? <String>[];
+
+  final List<String> events;
+  bool refuse = false;
+  int calls = 0;
+  final reasons = <String>[];
+
+  @override
+  Future<void> confirmPresence({
+    String reason = 'Confirm destructive action',
+  }) async {
+    calls++;
+    reasons.add(reason);
+    events.add('presence');
+    if (refuse) {
+      throw Exception('presence cancelled');
     }
   }
 }
