@@ -16,6 +16,7 @@ class MainActivity : FlutterFragmentActivity() {
         flutterEngine.plugins.add(TunnelPlugin())
         LegacyFleetWatchCleanup.run(applicationContext)
         flutterEngine.plugins.add(ShortcutsPlugin())
+        flutterEngine.plugins.add(DevicePlugin())
         links = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.tursinalabs.kelola/links",
