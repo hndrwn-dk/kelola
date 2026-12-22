@@ -11,6 +11,8 @@ import 'package:kelola/data/handoff/incoming_handoff_file.dart';
 import 'package:kelola/data/handoff/revoke_runner.dart';
 import 'package:kelola/data/handoff/verify_runner.dart';
 import 'package:kelola/data/secrets/secret_store.dart';
+import 'package:kelola/data/vault/vault_store.dart';
+import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
 import 'package:kelola/domain/handoff/handoff_scripts.dart';
 import 'package:kelola/domain/probes/handoff_probes.dart';
@@ -24,6 +26,8 @@ import 'support/handoff_receive_fixtures.dart';
 /// M60.2 Task 11: the new phone removes the old phone's key, only from hosts
 /// a real login verified in this session, after the typed label and a fresh
 /// presence prompt.
+typedef VaultStoreFactory = VaultStore Function();
+
 void main() {
   late NewPhoneStores phone;
   late DateTime now;
@@ -401,8 +405,8 @@ void main() {
   });
 
   test('Key activity names the verify and revoke actions', () {
-    expect(keyActivityActionWords('verify'), 'Check login');
-    expect(keyActivityActionWords('revoke'), 'Remove old key');
+    expect(keyActivityActionWords('verify', 'new'), 'Check login');
+    expect(keyActivityActionWords('revoke', 'new'), 'Remove old key');
   });
   group('fix round 1', () {
     test(
@@ -603,6 +607,114 @@ void main() {
       }
       expect(signer.calls, 0);
       expect(pool.execCalls, isEmpty);
+    });
+  });
+  group('final fix wave', () {
+    Future<NewPhoneImport> openConfirmed({
+      List<String> ids = const ['a', 'b'],
+      VaultStoreFactory? vault,
+    }) async {
+      final s = await sessions.start('Pixel 9');
+      var i = 0;
+      final bytes = await sealForSession(
+        s,
+        records: [
+          for (final id in ids) hostRecord(id, address: '10.0.2.${++i}'),
+        ],
+        rollout: {for (final id in ids) id: RolloutResult.added},
+      );
+      final imp = NewPhoneImport(
+        sessions: sessions,
+        vault: vault?.call() ?? phone.vault,
+        hosts: phone.hosts,
+        log: phone.log,
+        now: () => now,
+      );
+      await imp.open(
+        IncomingHandoffFile.fromBytes(bytes),
+        ownKeyFp: newPhoneFp,
+      );
+      imp.confirmCodesMatch(imp.fileCode!);
+      return imp;
+    }
+
+    test('two imports at once on one screen: the second is refused', () async {
+      final imp = await openConfirmed();
+      final first = imp.importNow();
+      await expectLater(imp.importNow(), throwsStateError);
+      final hosts = await first;
+      expect(hosts.map((h) => h.host.id).toSet(), {'a', 'b'});
+      expect(imp.imported, isTrue);
+      // The refused call left the file info for verify and revoke intact.
+      expect(imp.info, isNotNull);
+      expect((await phone.hosts.list()), hasLength(2));
+    });
+
+    test('a write that fails after the session is used up says so', () async {
+      final imp = await openConfirmed(vault: () => FailingApplyVault(phone));
+      await expectLater(imp.importNow(), throwsStateError);
+      expect(imp.imported, isFalse);
+      expect(imp.sessionUsedUpWithoutImport, isTrue);
+      expect(await sessions.current(), isNull);
+    });
+
+    test('one verify run at a time', () async {
+      final imp = await openConfirmed();
+      final imported = await imp.importNow();
+      final gate = Completer<VerifyResult>();
+      pool.behaviour = (_) => gate.future;
+      final hosts = [for (final h in imported) h.host];
+      final run = imp.verify(VerifyRunner(pool: pool, log: phone.log), [
+        hosts.first,
+      ]).drain<void>();
+      await pumpEventQueue();
+      expect(imp.verifying, isTrue);
+      expect(
+        () =>
+            imp.verify(VerifyRunner(pool: pool, log: phone.log), [hosts.last]),
+        throwsA(isA<HandoffVerifyBusy>()),
+      );
+      gate.complete(VerifyResult.verified);
+      await run;
+      expect(imp.verifying, isFalse);
+      pool.behaviour = (_) async => VerifyResult.verified;
+      await imp.verify(VerifyRunner(pool: pool, log: phone.log), [
+        hosts.last,
+      ]).drain<void>();
+      expect(imp.verifiedHostIds, {'a', 'b'});
+    });
+
+    test('verify reads the host row again from this phone', () async {
+      final imp = await openConfirmed(ids: ['a']);
+      final imported = await imp.importNow();
+      final stale = imported.single.host;
+      await (phone.db.update(phone.db.hosts)..where((t) => t.id.equals('a')))
+          .write(const HostsCompanion(address: Value('10.7.7.7')));
+      await imp.verify(VerifyRunner(pool: pool, log: phone.log), [
+        stale,
+      ]).drain<void>();
+      expect(pool.calls.single.host.address, '10.7.7.7');
+      // Revoke then matches the row as checked.
+      await runRevoke(imp, ['a']);
+      expect(pool.execCalls.single.host.address, '10.7.7.7');
+    });
+
+    test('a changed host key is its own result, linked to the pins', () async {
+      final imp = await importAndVerify(['mm']);
+      final mismatch = HostKeyMismatchException(
+        hostId: 'mm',
+        pinnedFingerprint: 'SHA256:pinned',
+        seenFingerprint: 'SHA256:seen',
+        algorithm: 'ssh-ed25519',
+      );
+      pool.revoke = (_) async => throw mismatch;
+      final done = await runRevoke(imp, ['mm']);
+      expect(done['mm']!.result, RevokeResult.hostKeyMismatch);
+      expect(done['mm']!.mismatch, same(mismatch));
+      expect(
+        revokeResultCopy(RevokeResult.hostKeyMismatch),
+        'The host key changed. Check it before you remove anything.',
+      );
     });
   });
 }

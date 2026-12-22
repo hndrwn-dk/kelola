@@ -138,6 +138,10 @@ void main() {
       expect(reader, contains('private const val EXTENSION = ".kelola"'));
       expect(reader, isNot(contains('openFileOutput')));
       expect(reader, isNot(contains('FileOutputStream')));
+      // A file: URI opens the canonical file that passed the own-directory
+      // check, not the path from the intent.
+      expect(reader, contains('checkedFile = file'));
+      expect(reader, contains('checkedFile?.inputStream()'));
     },
   );
 

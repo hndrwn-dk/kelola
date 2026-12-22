@@ -10,6 +10,7 @@ import 'package:kelola/data/handoff/verify_runner.dart';
 import 'package:kelola/data/ssh/openssh_ecdsa.dart';
 import 'package:kelola/design/kelola_components.dart';
 import 'package:kelola/design/kelola_theme.dart';
+import 'package:kelola/domain/exceptions.dart';
 import 'package:kelola/domain/handoff/handoff_import.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
 import 'package:kelola/domain/handoff/handoff_scripts.dart';
@@ -59,6 +60,10 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
   /// Revoke: verified hosts start selected; the user can leave some out.
   final Set<String> _revokeUnpicked = {};
   final Map<String, RevokeProgress> _revokeProgress = {};
+
+  /// Writing the import failed after the session was used up: this file
+  /// can't be imported again.
+  bool _importDead = false;
 
   /// Host-key prompts for hosts with no pin run one at a time.
   Future<void> _tofuQueue = Future<void>.value();
@@ -169,9 +174,15 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
           _busy = false;
           // applyPlan runs in one transaction; only reading the host list
           // back can fail after it.
-          _importError = _import.imported
-              ? 'Imported, but the host list could not be read. Reopen Kelola.'
-              : 'Could not import. Nothing was changed.';
+          if (_import.imported) {
+            _importError =
+                'Imported, but the host list could not be read. Reopen Kelola.';
+          } else if (_import.sessionUsedUpWithoutImport) {
+            _importDead = true;
+            _importError = 'Could not import. Start a new setup on this phone.';
+          } else {
+            _importError = 'Could not import. Nothing was changed.';
+          }
         });
       }
       return;
@@ -200,13 +211,32 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
       }
     });
     final runner = ref.read(handoffVerifyRunnerProvider)();
-    final sub = _import
-        .verify(runner, hosts, onUnknownHostKey: _promptHostKey)
-        .listen((p) {
-          if (mounted) {
-            setState(() => _progress[p.hostId] = p);
-          }
-        }, onError: (Object _) {});
+    final Stream<VerifyProgress> stream;
+    try {
+      stream = _import.verify(runner, hosts, onUnknownHostKey: _promptHostKey);
+    } on HandoffVerifyBusy {
+      // One run at a time keeps the four-login cap; the buttons come back
+      // when it ends.
+      setState(() {
+        for (final h in hosts) {
+          _progress.remove(h.id);
+        }
+      });
+      return;
+    }
+    final sub = stream.listen(
+      (p) {
+        if (mounted) {
+          setState(() => _progress[p.hostId] = p);
+        }
+      },
+      onError: (Object _) {},
+      onDone: () {
+        if (mounted) {
+          setState(() {});
+        }
+      },
+    );
     _subs.add(sub);
   }
 
@@ -236,8 +266,10 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
     return done.future;
   }
 
-  void _showMismatch(Host host, VerifyProgress p) {
-    final m = p.mismatch;
+  void _showMismatch(Host host, VerifyProgress p) =>
+      _openMismatch(host, p.mismatch);
+
+  void _openMismatch(Host host, HostKeyMismatchException? m) {
     if (m == null) {
       return;
     }
@@ -300,7 +332,8 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
     for (final h in _revokeCandidates())
       if (!h.host.readOnly &&
           !_revokeUnpicked.contains(h.host.id) &&
-          !_revokeDone(h.host.id))
+          !_revokeDone(h.host.id) &&
+          _import.revokeResults[h.host.id] != RevokeResult.hostKeyMismatch)
         h,
   ];
 
@@ -387,9 +420,86 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
+  /// Imported, and a verified host still has the old key. The old key and
+  /// the checks live only on this screen (the session is used up), so
+  /// leaving ends the chance to remove it here.
+  bool get _oldKeyStillOut {
+    if (!_import.imported) {
+      return false;
+    }
+    return _revokeCandidates().any(
+      (h) => !h.host.readOnly && !_revokeDone(h.host.id),
+    );
+  }
+
+  Future<void> _confirmLeave() async {
+    final c = context.kc;
+    final leave = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: c.surface,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(KelolaRadii.lg),
+        ),
+        side: BorderSide(color: c.line),
+      ),
+      builder: (ctx) => KelolaSheet(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                "The old phone's key is still on some hosts",
+                style: KelolaType.display(color: c.text, size: 17),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                "If you leave now, you can't remove the old phone's key here "
+                "later. You'd have to remove it from each host by hand.",
+                style: KelolaType.body(color: c.muted, size: 13),
+              ),
+              const SizedBox(height: 16),
+              KelolaPrimaryButton(
+                label: 'Stay',
+                onTap: () => Navigator.pop(ctx, false),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Leave anyway'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (leave == true && mounted) {
+      _leaving = true;
+      Navigator.of(context).pop();
+    }
+  }
+
+  /// Set by Leave anyway, so the second pop goes through.
+  bool _leaving = false;
+
   @override
   Widget build(BuildContext context) {
     final error = _error;
+    return PopScope(
+      canPop: _leaving || !_oldKeyStillOut,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          unawaited(_confirmLeave());
+        }
+      },
+      child: _page(context, error),
+    );
+  }
+
+  Widget _page(BuildContext context, HandoffOpenError? error) {
     return KelolaPage(
       title: 'File from your old phone',
       busy: _busy,
@@ -409,6 +519,10 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
           if (_importError != null) ...[
             const SizedBox(height: 12),
             KelolaError(message: _importError!),
+          ],
+          if (_importDead) ...[
+            const SizedBox(height: 12),
+            KelolaPrimaryButton(label: 'Start a new setup', onTap: _newSetup),
           ],
         ],
       ),
@@ -551,7 +665,7 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
       const SizedBox(height: 18),
       KelolaPrimaryButton(
         label: 'Import',
-        onTap: _busy || !_import.codesMatched ? null : _doImport,
+        onTap: _busy || _importDead || !_import.codesMatched ? null : _doImport,
       ),
     ];
   }
@@ -569,6 +683,13 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
         'Only hosts that pass show Verified.',
         style: KelolaType.body(color: c.muted, size: 13),
       ),
+      if (_oldKeyStillOut) ...[
+        const SizedBox(height: 4),
+        Text(
+          'Remove the old key before you leave this screen.',
+          style: KelolaType.body(color: c.amber, size: 13),
+        ),
+      ],
       const SizedBox(height: 8),
       Text(
         'Verified: $verified of ${hosts.length}',
@@ -582,7 +703,7 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
           verified: _import.isVerified(h.host.id),
           keyLine: line,
           onCopy: _copy,
-          onCheck: () => _check([h.host]),
+          onCheck: _import.verifying ? null : () => _check([h.host]),
           onMismatch: (p) => _showMismatch(h.host, p),
         ),
         const SizedBox(height: 6),
@@ -625,6 +746,8 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
             }
           }),
           onRevokeOne: () => _confirmRevoke([h.host]),
+          onMismatch: () =>
+              _openMismatch(h.host, _revokeProgress[h.host.id]?.mismatch),
           done: _revokeDone(h.host.id),
         ),
         const SizedBox(height: 6),
@@ -651,6 +774,7 @@ class _RevokeRow extends StatelessWidget {
     required this.enabled,
     required this.onToggle,
     required this.onRevokeOne,
+    required this.onMismatch,
     required this.done,
   });
 
@@ -663,6 +787,9 @@ class _RevokeRow extends StatelessWidget {
   final bool enabled;
   final VoidCallback onToggle;
   final VoidCallback onRevokeOne;
+
+  /// Opens the Host key changed screen for [RevokeResult.hostKeyMismatch].
+  final VoidCallback onMismatch;
   final bool done;
 
   @override
@@ -684,6 +811,10 @@ class _RevokeRow extends StatelessWidget {
         RevokeResult.refusedNoNewKey => (HealthStatus.warning, 'Kept'),
         RevokeResult.unreachable => (HealthStatus.warning, 'Unreachable'),
         RevokeResult.failed => (HealthStatus.failed, 'Failed'),
+        RevokeResult.hostKeyMismatch => (
+          HealthStatus.failed,
+          'Host key changed',
+        ),
         RevokeResult.symlink ||
         RevokeResult.notWritable ||
         RevokeResult.oldKeyHasOptions ||
@@ -697,7 +828,8 @@ class _RevokeRow extends StatelessWidget {
       status = HealthStatus.unknown;
       pill = picked ? 'Selected' : 'Left out';
     }
-    final canPick = enabled && !running && !host.readOnly && !done;
+    final mismatch = !running && r == RevokeResult.hostKeyMismatch;
+    final canPick = enabled && !running && !host.readOnly && !done && !mismatch;
     return ServiceRow(
       key: ValueKey('handoff-revoke-${host.id}'),
       risk: RiskLevel.destructive,
@@ -708,7 +840,12 @@ class _RevokeRow extends StatelessWidget {
       pillText: pill,
       pillStatus: status,
       onTap: canPick ? onToggle : null,
-      footer: canPick
+      footer: mismatch
+          ? Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: KelolaTextAction(label: 'Details', onPressed: onMismatch),
+            )
+          : canPick
           ? Padding(
               padding: const EdgeInsets.only(top: 6),
               child: KelolaTextAction(
@@ -739,7 +876,9 @@ class _VerifyRow extends StatelessWidget {
   final bool verified;
   final String? keyLine;
   final ValueChanged<String> onCopy;
-  final VoidCallback onCheck;
+
+  /// Null while a verify run is going (one run at a time).
+  final VoidCallback? onCheck;
   final ValueChanged<VerifyProgress> onMismatch;
 
   @override

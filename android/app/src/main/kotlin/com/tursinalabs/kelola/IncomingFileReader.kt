@@ -68,6 +68,9 @@ object IncomingFileReader {
     private fun readUri(context: Context, uri: Uri): Map<String, Any> {
         val name: String?
         val declaredSize: Long?
+        // For file: URIs, the canonical file that passed the own-directory
+        // check is the one opened, so a link cannot be swapped in between.
+        var checkedFile: File? = null
         when (uri.scheme?.lowercase()) {
             ContentResolver.SCHEME_CONTENT -> {
                 val authority = uri.authority ?: return problem("unreadable")
@@ -88,6 +91,7 @@ object IncomingFileReader {
                 }
                 name = file.name
                 declaredSize = file.length()
+                checkedFile = file
             }
             else -> return problem("unreadable")
         }
@@ -97,7 +101,9 @@ object IncomingFileReader {
         if (declaredSize != null && declaredSize > MAX_BYTES) {
             return problem("tooLarge")
         }
-        val input = context.contentResolver.openInputStream(uri) ?: return problem("unreadable")
+        val input = checkedFile?.inputStream()
+            ?: context.contentResolver.openInputStream(uri)
+            ?: return problem("unreadable")
         val bytes = input.use { readCapped(it) } ?: return problem("tooLarge")
         return mapOf("bytes" to bytes)
     }

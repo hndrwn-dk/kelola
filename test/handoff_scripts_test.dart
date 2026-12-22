@@ -284,6 +284,7 @@ void main() {
         'failed',
         'readOnlyHost',
         'unreachable',
+        'hostKeyMismatch',
       ]);
     });
   });

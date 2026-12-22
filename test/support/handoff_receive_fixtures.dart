@@ -23,6 +23,7 @@ import 'package:kelola/domain/files/sftp_port.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/probe_scope.dart';
 import 'package:kelola/domain/vault/vault.dart';
+import 'package:kelola/domain/vault/vault_backup.dart';
 
 import 'fakes.dart';
 
@@ -303,5 +304,21 @@ class FakePresenceSigner extends NoSshSigner {
     if (refuse) {
       throw Exception('presence cancelled');
     }
+  }
+}
+
+/// A vault whose write fails, as a full disk would.
+class FailingApplyVault extends VaultStore {
+  FailingApplyVault(NewPhoneStores phone)
+    : super(
+        db: phone.db,
+        hosts: phone.hosts,
+        tunnels: TunnelRepository(phone.db),
+        selectionOf: () async => FleetProbeSelectionStore.memory(),
+      );
+
+  @override
+  Future<void> applyPlan(VaultImportPlan plan) async {
+    throw StateError('disk full');
   }
 }

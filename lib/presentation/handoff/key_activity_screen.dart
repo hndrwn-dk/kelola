@@ -74,18 +74,19 @@ class KeyActivityScreen extends ConsumerWidget {
 String keyActivityRoleWords(String role) =>
     role == 'old' ? 'Old phone' : 'New phone';
 
-/// Words for a stored `handoff_events.action`. An unknown value (from a
-/// newer build) is shown as stored.
-String keyActivityActionWords(String action) => switch (action) {
+/// Words for a stored `handoff_events.action` written by [role]. An
+/// unknown value (from a newer build) is shown as stored.
+String keyActivityActionWords(String action, String role) => switch (action) {
   'rollout' => 'Add key',
-  'bundle' => 'Send file',
+  'bundle' => role == 'new' ? 'Open file' : 'Send file',
   'verify' => 'Check login',
   'revoke' => 'Remove old key',
   _ => action,
 };
 
 /// Words for a stored `handoff_events.result` (the enum names in
-/// handoff_results.dart and `OldPhoneEventResult`). An unknown value is
+/// handoff_results.dart, `OldPhoneEventResult` and `NewPhoneEventResult`).
+/// An unknown value is
 /// shown as stored.
 String keyActivityResultWords(String result) => switch (result) {
   // RolloutResult
@@ -101,6 +102,8 @@ String keyActivityResultWords(String result) => switch (result) {
   'codeMismatch' => 'Codes did not match',
   'shared' => 'Sent',
   'dismissed' => 'Not sent',
+  // NewPhoneEventResult (codeMismatch is shared with the old phone)
+  'imported' => 'File imported',
   // VerifyResult
   'verified' => 'Login works',
   'authFailed' => 'Login refused',
@@ -108,7 +111,7 @@ String keyActivityResultWords(String result) => switch (result) {
   // RevokeResult
   'revoked' => 'Old key removed',
   'notPresent' => 'Old key not there',
-  'refusedNoNewKey' => 'Kept: new key not working',
+  'refusedNoNewKey' => "Kept: this phone's key is not in that file",
   'oldKeyHasOptions' => 'Old key has options',
   _ => result,
 };
@@ -147,7 +150,7 @@ class _EventRow extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             '${keyActivityRoleWords(row.role)} · '
-            '${keyActivityActionWords(row.action)} · '
+            '${keyActivityActionWords(row.action, row.role)} · '
             '${keyActivityResultWords(row.result)}',
             style: KelolaType.body(color: c.text, size: 13),
           ),

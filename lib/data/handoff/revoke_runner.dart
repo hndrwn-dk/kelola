@@ -24,12 +24,17 @@ class RevokeProgress {
     required this.state,
     this.result,
     this.errorExcerpt,
+    this.mismatch,
   });
 
   final String hostId;
   final RevokeState state;
   final RevokeResult? result;
   final String? errorExcerpt;
+
+  /// For [RevokeResult.hostKeyMismatch]: the pinned and seen keys, for the
+  /// existing Host key changed screen. Never accepted automatically.
+  final HostKeyMismatchException? mismatch;
 
   @override
   String toString() =>
@@ -102,7 +107,12 @@ class RevokeRunner {
       onCancel: () => cancelled = true,
     );
 
-    Future<void> finish(Host host, RevokeResult result, String? excerpt) async {
+    Future<void> finish(
+      Host host,
+      RevokeResult result,
+      String? excerpt, [
+      HostKeyMismatchException? mismatch,
+    ]) async {
       final safe = handoffErrorExcerpt(excerpt, secrets: secrets);
       try {
         await _log.record(
@@ -125,6 +135,7 @@ class RevokeRunner {
             state: RevokeState.done,
             result: result,
             errorExcerpt: safe,
+            mismatch: mismatch,
           ),
         );
       }
@@ -148,8 +159,12 @@ class RevokeRunner {
         while (!cancelled && next < queue.length) {
           final host = queue[next++];
           out.add(RevokeProgress(hostId: host.id, state: RevokeState.running));
-          final (result, excerpt) = await _runOne(host, oldKeyPart, newKeyPart);
-          await finish(host, result, excerpt);
+          final (result, excerpt, mismatch) = await _runOne(
+            host,
+            oldKeyPart,
+            newKeyPart,
+          );
+          await finish(host, result, excerpt, mismatch);
         }
       }
 
@@ -165,7 +180,7 @@ class RevokeRunner {
     return out.stream;
   }
 
-  Future<(RevokeResult, String?)> _runOne(
+  Future<(RevokeResult, String?, HostKeyMismatchException?)> _runOne(
     Host host,
     String oldKeyPart,
     String newKeyPart,
@@ -178,26 +193,26 @@ class RevokeRunner {
         stdinBytes: probe.stdinBytes,
       );
       if (result == RevokeResult.revoked || result == RevokeResult.notPresent) {
-        return (result, null);
+        return (result, null, null);
       }
       final err = probe.stderr?.trim() ?? '';
-      return (result, err.isNotEmpty ? err : 'exit ${probe.exitCode}');
+      return (result, err.isNotEmpty ? err : 'exit ${probe.exitCode}', null);
     } on ReadOnlyViolation {
-      return (RevokeResult.readOnlyHost, 'Read-only host');
+      return (RevokeResult.readOnlyHost, 'Read-only host', null);
     } on ProbeTimeoutException catch (e) {
-      return (RevokeResult.unreachable, e.message);
+      return (RevokeResult.unreachable, e.message, null);
     } on SshUnavailableException catch (e) {
-      return (RevokeResult.unreachable, e.message);
+      return (RevokeResult.unreachable, e.message, null);
     } on SocketException catch (e) {
-      return (RevokeResult.unreachable, e.message);
+      return (RevokeResult.unreachable, e.message, null);
     } on TimeoutException {
-      return (RevokeResult.unreachable, 'Timed out');
-    } on HostKeyMismatchException {
-      return (RevokeResult.failed, 'Host key changed');
+      return (RevokeResult.unreachable, 'Timed out', null);
+    } on HostKeyMismatchException catch (e) {
+      return (RevokeResult.hostKeyMismatch, 'Host key changed', e);
     } on KelolaException catch (e) {
-      return (RevokeResult.failed, e.message);
+      return (RevokeResult.failed, e.message, null);
     } catch (e) {
-      return (RevokeResult.failed, auditErrorLabel(e));
+      return (RevokeResult.failed, auditErrorLabel(e), null);
     }
   }
 }

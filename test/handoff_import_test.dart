@@ -533,7 +533,7 @@ void main() {
         expect(imported.where((i) => i.shouldVerify).map((i) => i.host.id), [
           'h1',
         ]);
-        // Plaintext is gone after import; the seam for revoke stays.
+        // Plaintext is dropped after import; the seam for revoke stays.
         expect(imp.isOpen, isFalse);
         expect(imp.info!.oldKeyFp, oldPhoneFp);
         expect(imp.imported, isTrue);

@@ -34,4 +34,8 @@ enum RevokeResult {
 
   /// No connection, or it timed out. Nothing is known to have changed.
   unreachable,
+
+  /// The host's key differs from the pin. Never sent; the user checks it on
+  /// the host-key-changed screen.
+  hostKeyMismatch,
 }

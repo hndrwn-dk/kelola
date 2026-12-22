@@ -82,7 +82,7 @@ class HandoffCodesNotConfirmed implements Exception {
 }
 
 /// [NewPhoneImport.importNow] found the setup session used up (another
-/// import ran) or expired since the file was opened. The plaintext is gone;
+/// import ran) or expired since the file was opened. The plaintext is dropped;
 /// show [kHandoffNotForSessionCopy].
 class HandoffSessionGone implements Exception {
   const HandoffSessionGone();
@@ -126,6 +126,14 @@ class HandoffRevokeHostChanged implements Exception {
 const String kHandoffHostChangedCopy =
     'This host changed after the check. Check it again.';
 
+/// [NewPhoneImport.verify] was called while another verify run was going.
+class HandoffVerifyBusy implements Exception {
+  const HandoffVerifyBusy();
+
+  @override
+  String toString() => 'HandoffVerifyBusy';
+}
+
 /// [NewPhoneImport.revoke] was called while another revoke was still
 /// asking for presence or running.
 class HandoffRevokeBusy implements Exception {
@@ -154,6 +162,8 @@ String revokeResultCopy(RevokeResult r) {
       'Could not remove the old key. Try again, or remove it by hand.',
     RevokeResult.readOnlyHost => 'Read-only host. Remove the old key by hand.',
     RevokeResult.unreachable => 'Could not reach the host. Try again.',
+    RevokeResult.hostKeyMismatch =>
+      'The host key changed. Check it before you remove anything.',
   };
 }
 
@@ -193,6 +203,15 @@ class NewPhoneImport {
   /// A revoke is between its first check and the end of its run.
   bool _revokeBusy = false;
 
+  /// A verify run is going.
+  bool _verifyBusy = false;
+
+  /// [importNow] is between its first check and its end.
+  bool _importing = false;
+
+  /// The setup session was used up by [importNow].
+  bool _sessionTaken = false;
+
   /// This phone's device key fingerprint the opened file was sealed to.
   String? _ownKeyFp;
 
@@ -200,6 +219,13 @@ class NewPhoneImport {
   bool get isOpen => _opened != null;
   bool get codesMatched => _codesMatched;
   bool get imported => _imported;
+
+  /// The session was used up but writing the import failed: this file can
+  /// no longer be imported, so a new setup is needed.
+  bool get sessionUsedUpWithoutImport => _sessionTaken && !_imported;
+
+  /// A verify run is going; another one is refused until it ends.
+  bool get verifying => _verifyBusy;
 
   /// What the old phone showed after sealing, from the file's header bytes.
   String? get fileCode => _fileCode;
@@ -345,6 +371,18 @@ class NewPhoneImport {
   /// [HandoffSessionGone] (plaintext dropped) when the session expired or
   /// another import used it up since [open].
   Future<List<HandoffImportedHost>> importNow() async {
+    if (_importing) {
+      throw StateError('An import is already running');
+    }
+    _importing = true;
+    try {
+      return await _importNow();
+    } finally {
+      _importing = false;
+    }
+  }
+
+  Future<List<HandoffImportedHost>> _importNow() async {
     final opened = _opened;
     final session = _session;
     final info = _info;
@@ -362,6 +400,7 @@ class NewPhoneImport {
       _info = null;
       throw const HandoffSessionGone();
     }
+    _sessionTaken = true;
     await _vault.applyPlan(plan);
     _imported = true;
     final incoming = opened.plain.records;
@@ -385,7 +424,11 @@ class NewPhoneImport {
     return _importedHosts;
   }
 
-  /// Checks [hosts] with a real key login. Only after the import.
+  /// Checks [hosts] with a real key login. Only after the import, and one
+  /// run at a time (so at most [kHandoffVerifyParallel] logins in all):
+  /// [HandoffVerifyBusy] while another run is going. Host rows are read
+  /// again from this phone, so a host edited since the import is checked
+  /// as it is now; a host that is gone is skipped.
   Stream<VerifyProgress> verify(
     VerifyRunner runner,
     List<Host> hosts, {
@@ -395,29 +438,57 @@ class NewPhoneImport {
     if (!_imported || info == null) {
       throw StateError('Import before checking hosts');
     }
-    final target = {for (final h in hosts) h.id: _hostTarget(h)};
-    for (final h in hosts) {
-      _verify.remove(h.id);
-      _verifiedAs.remove(h.id);
+    if (_verifyBusy) {
+      throw const HandoffVerifyBusy();
     }
-    return runner
-        .check(
-          hosts: hosts,
-          peerLabel: info.oldLabel,
-          peerKeyFp: info.oldKeyFp,
-          onUnknownHostKey: onUnknownHostKey,
-        )
-        .map((p) {
-          final result = p.result;
-          if (p.state == VerifyState.done && result != null) {
-            _verify[p.hostId] = result;
-            final t = target[p.hostId];
-            if (result == VerifyResult.verified && t != null) {
-              _verifiedAs[p.hostId] = t;
-            }
+    _verifyBusy = true;
+    return _runVerify(
+      runner,
+      [for (final h in hosts) h.id],
+      info,
+      onUnknownHostKey,
+    );
+  }
+
+  Stream<VerifyProgress> _runVerify(
+    VerifyRunner runner,
+    List<String> ids,
+    HandoffBundleInfo info,
+    UnknownHostKeyHandler? onUnknownHostKey,
+  ) async* {
+    try {
+      final byId = {for (final h in await _hosts.list()) h.id: h};
+      final hosts = [
+        for (final id in ids)
+          if (byId[id] != null) byId[id]!,
+      ];
+      final target = {for (final h in hosts) h.id: _hostTarget(h)};
+      for (final h in hosts) {
+        _verify.remove(h.id);
+        _verifiedAs.remove(h.id);
+      }
+      if (hosts.isEmpty) {
+        return;
+      }
+      await for (final p in runner.check(
+        hosts: hosts,
+        peerLabel: info.oldLabel,
+        peerKeyFp: info.oldKeyFp,
+        onUnknownHostKey: onUnknownHostKey,
+      )) {
+        final result = p.result;
+        if (p.state == VerifyState.done && result != null) {
+          _verify[p.hostId] = result;
+          final t = target[p.hostId];
+          if (result == VerifyResult.verified && t != null) {
+            _verifiedAs[p.hostId] = t;
           }
-          return p;
-        });
+        }
+        yield p;
+      }
+    } finally {
+      _verifyBusy = false;
+    }
   }
 
   /// Removes the old phone's key from [hostIds] (spec §3.11). Never

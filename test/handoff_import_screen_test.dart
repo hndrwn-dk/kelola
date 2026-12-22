@@ -20,6 +20,10 @@ import 'package:kelola/domain/vault/vault.dart';
 import 'package:kelola/presentation/handoff/handoff_controller.dart';
 import 'package:kelola/presentation/handoff/handoff_import_screen.dart';
 import 'package:kelola/presentation/handoff/new_phone_qr_screen.dart';
+import 'package:kelola/data/vault/vault_store.dart';
+import 'package:kelola/domain/exceptions.dart';
+import 'package:kelola/design/kelola_components.dart';
+import 'package:kelola/presentation/screens/host_key_mismatch_screen.dart';
 import 'package:kelola/providers.dart';
 
 import 'support/fakes.dart';
@@ -79,6 +83,7 @@ void main() {
     Widget home = const SizedBox.shrink(),
     HandoffFilePicker? picker,
     bool saveKey = true,
+    VaultStore? vault,
   }) async {
     tester.view.physicalSize = const Size(1080, 2640);
     tester.view.devicePixelRatio = 2.625;
@@ -106,7 +111,7 @@ void main() {
       ProviderScope(
         overrides: [
           databaseProvider.overrideWithValue(phone.db),
-          vaultStoreProvider.overrideWithValue(phone.vault),
+          vaultStoreProvider.overrideWithValue(vault ?? phone.vault),
           handoffSessionStoreProvider.overrideWithValue(sessions),
           handoffClockProvider.overrideWithValue(() => now),
           deviceLabelSourceProvider.overrideWithValue(const _FakeLabel()),
@@ -552,6 +557,139 @@ void main() {
       await settle(tester, 12);
       expect(revokeRow('web'), findsNothing);
       expect(find.textContaining('Remove old key from'), findsNothing);
+    });
+  });
+  group('leaving after import (final fix wave)', () {
+    Future<void> importOne(WidgetTester tester, {VaultStore? vault}) async {
+      final bytes = await sealed(
+        tester,
+        records: [hostRecord('web')],
+        rollout: {'web': RolloutResult.added},
+      );
+      await pumpApp(tester, vault: vault);
+      await openScreen(tester, IncomingHandoffFile.fromBytes(bytes));
+      await tester.tap(find.text('Codes match'));
+      await settle(tester);
+      await tester.tap(find.text('Import'));
+      await settle(tester, 12);
+    }
+
+    const sheetCopy =
+        "If you leave now, you can't remove the old phone's key here later. "
+        "You'd have to remove it from each host by hand.";
+
+    testWidgets('back with the old key still on a verified host asks first; '
+        'Stay keeps the screen', (tester) async {
+      await importOne(tester);
+      expect(
+        find.text('Remove the old key before you leave this screen.'),
+        findsOneWidget,
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(sheetCopy), findsOneWidget);
+      await tester.tap(find.text('Stay'));
+      await tester.pumpAndSettle();
+      expect(find.text(sheetCopy), findsNothing);
+      expect(find.byType(HandoffImportScreen), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Leave anyway'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HandoffImportScreen), findsNothing);
+    });
+
+    testWidgets('once the old key is removed, back just leaves', (
+      tester,
+    ) async {
+      await importOne(tester);
+      final button = find.text('Remove old key from 1 host');
+      await tester.scrollUntilVisible(
+        button,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Pixel 7a');
+      await tester.pump();
+      await tester.tap(find.text('Confirm'));
+      await settle(tester);
+      expect(pool.execCalls, hasLength(1));
+      expect(
+        find.text('Remove the old key before you leave this screen.'),
+        findsNothing,
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(sheetCopy), findsNothing);
+      expect(find.byType(HandoffImportScreen), findsNothing);
+    });
+
+    testWidgets('a changed host key on revoke shows Details, not a retry', (
+      tester,
+    ) async {
+      pool.revoke = (_) async => throw HostKeyMismatchException(
+        hostId: 'web',
+        pinnedFingerprint: 'SHA256:pinned',
+        seenFingerprint: 'SHA256:seen',
+        algorithm: 'ssh-ed25519',
+      );
+      await importOne(tester);
+      final button = find.text('Remove old key from 1 host');
+      await tester.scrollUntilVisible(
+        button,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Pixel 7a');
+      await tester.pump();
+      await tester.tap(find.text('Confirm'));
+      await settle(tester);
+      final row = find.byKey(const ValueKey('handoff-revoke-web'));
+      expect(
+        find.descendant(
+          of: row,
+          matching: find.text(
+            'The host key changed. Check it before you remove anything.',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: row, matching: find.text('Remove from this host')),
+        findsNothing,
+      );
+      final details = find.descendant(of: row, matching: find.text('Details'));
+      await tester.ensureVisible(details);
+      await tester.pumpAndSettle();
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      expect(find.byType(HostKeyMismatchScreen), findsOneWidget);
+    });
+
+    testWidgets('a failed write after the session is used up offers a new '
+        'setup and no Import', (tester) async {
+      await importOne(tester, vault: FailingApplyVault(phone));
+      expect(
+        find.text('Could not import. Start a new setup on this phone.'),
+        findsOneWidget,
+      );
+      expect(find.text('Start a new setup'), findsOneWidget);
+      final import = tester.widget<KelolaPrimaryButton>(
+        find.ancestor(
+          of: find.text('Import'),
+          matching: find.byType(KelolaPrimaryButton),
+        ),
+      );
+      expect(import.onTap, isNull);
     });
   });
 }
