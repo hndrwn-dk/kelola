@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:kelola/data/handoff/handoff_event_log.dart';
 import 'package:kelola/data/handoff/rollout_runner.dart';
 import 'package:kelola/data/ssh/openssh_ecdsa.dart';
@@ -155,8 +156,10 @@ class OldPhoneHandoff {
         action: 'rollout',
         result: OldPhoneEventResult.codeMismatch.name,
       );
-    } catch (_) {
-      // A missing log row must not keep the payload around.
+    } catch (e) {
+      // A missing log row must not keep the payload around. Only the type
+      // is printed.
+      debugPrint('handoff event log write failed: ${e.runtimeType}');
     }
   }
 
@@ -208,6 +211,9 @@ String? handoffHostBlockedReason(
     return KeyMissingFailure.copyFor(own);
   }
   for (final jump in jumpChainOf(host, byId)) {
+    if (jump.readOnly) {
+      return 'Jump host ${jump.alias} is read-only: add the key by hand';
+    }
     final reason = missing[jump.keyAlias];
     if (reason != null) {
       return 'Jump host ${jump.alias}: ${KeyMissingFailure.copyFor(reason)}';
@@ -280,8 +286,9 @@ String handoffFileName(String label, DateTime day) {
 
 /// Builds the bundle (vault records plus the rollout results) and seals it
 /// to the scanned QR's `x` and `n`, with the new phone's key fingerprint in
-/// the header. Throws [StateError] before Codes match.
-Future<String> sealBundleForNewPhone({
+/// the header. Throws [StateError] before Codes match. The result carries
+/// the file code the old phone shows.
+Future<SealedHandoff> sealBundleForNewPhone({
   required OldPhoneHandoff run,
   required List<VaultRecord> records,
   required String deviceId,

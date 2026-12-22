@@ -48,6 +48,9 @@ class _HandoffRolloutScreenState extends ConsumerState<HandoffRolloutScreen> {
   String? _sendNote;
   bool _sendFailed = false;
 
+  /// Code of the last sealed file; the new phone shows it before importing.
+  String? _fileCode;
+
   @override
   void initState() {
     super.initState();
@@ -93,6 +96,7 @@ class _HandoffRolloutScreenState extends ConsumerState<HandoffRolloutScreen> {
       _sending = true;
       _sendNote = null;
       _sendFailed = false;
+      _fileCode = null;
     });
     final s = widget.run.requireConfirmed();
     final log = ref.read(handoffEventLogProvider);
@@ -111,11 +115,14 @@ class _HandoffRolloutScreenState extends ConsumerState<HandoffRolloutScreen> {
         appVersion: ref.read(appVersionProvider),
         now: now,
       );
+      if (mounted) {
+        setState(() => _fileCode = sealed.fileCode);
+      }
       final outcome = await ref
           .read(handoffFileSharerProvider)
           .share(
             fileName: handoffFileName(widget.oldLabel, now.toLocal()),
-            contents: sealed,
+            contents: sealed.file,
           );
       result = outcome == HandoffShareOutcome.shared
           ? OldPhoneEventResult.shared
@@ -132,8 +139,10 @@ class _HandoffRolloutScreenState extends ConsumerState<HandoffRolloutScreen> {
         result: result.name,
         errorExcerpt: excerpt,
       );
-    } catch (_) {
+    } catch (e) {
       // The share already happened or failed; the log is a local record.
+      // Only the type is printed.
+      debugPrint('handoff event log write failed: ${e.runtimeType}');
     }
     if (!mounted) {
       return;
@@ -232,9 +241,35 @@ class _HandoffRolloutScreenState extends ConsumerState<HandoffRolloutScreen> {
               const SizedBox(height: 6),
               Text(
                 'Sends your host list, sealed so only the new phone can open '
-                'it. No keys or passwords are in it.',
+                'it. No private keys or passwords are in it.',
                 style: KelolaType.body(color: c.dim, size: 12),
               ),
+              if (_fileCode != null) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Text(
+                      'File code',
+                      style: KelolaType.body(color: c.muted, size: 13),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _fileCode!,
+                      style: KelolaType.mono(
+                        color: c.text,
+                        size: 16,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Your new phone will show this code before it imports. '
+                  'Only import if they match.',
+                  style: KelolaType.body(color: c.muted, size: 12),
+                ),
+              ],
               if (_sendNote != null) ...[
                 const SizedBox(height: 10),
                 if (_sendFailed)

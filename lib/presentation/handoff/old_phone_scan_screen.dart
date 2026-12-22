@@ -101,7 +101,8 @@ class _OldPhoneScanScreenState extends ConsumerState<OldPhoneScanScreen> {
       _mode = _Mode.paste;
       _note =
           'The camera is not available. Paste the QR text instead: '
-          'on the new phone, tap Copy as text and send it to this phone.';
+          'on the new phone, tap Copy as text and send it straight to this '
+          'phone with Nearby Share or Quick Share.';
     });
   }
 

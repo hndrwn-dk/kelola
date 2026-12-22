@@ -39,8 +39,7 @@ void main() {
     return cols.map((r) => r.read<String>('name')).toSet();
   }
 
-  test('upgrade from 28 adds trusted_key_fp (null) and handoff_events',
-      () async {
+  test('upgrade from 28 adds trusted_key_fp (null) and handoff_events', () async {
     final raw = sqlite3.openInMemory();
     raw.execute('''
 CREATE TABLE hosts (
@@ -71,18 +70,22 @@ CREATE TABLE hosts (
     expect(old, hasLength(1));
     expect(old.single.data['trusted_key_fp'], isNull);
 
-    expect(await columns(db, 'handoff_events'), containsAll(<String>{
-      'id',
-      'timestamp_utc',
-      'role',
-      'peer_label',
-      'peer_key_fp',
-      'host_id',
-      'action',
-      'result',
-      'error_excerpt',
-    }));
-    final events = await db.customSelect('SELECT COUNT(*) AS c FROM handoff_events')
+    expect(
+      await columns(db, 'handoff_events'),
+      containsAll(<String>{
+        'id',
+        'timestamp_utc',
+        'role',
+        'peer_label',
+        'peer_key_fp',
+        'host_id',
+        'action',
+        'result',
+        'error_excerpt',
+      }),
+    );
+    final events = await db
+        .customSelect('SELECT COUNT(*) AS c FROM handoff_events')
         .getSingle();
     expect(events.read<int>('c'), 0);
   });
@@ -96,59 +99,61 @@ CREATE TABLE hosts (
     expect(await db.select(db.handoffEvents).get(), isEmpty);
   });
 
-  test('setTrustedKeyFp stores the fingerprint and skips a repeat write',
-      () async {
-    final p = phone();
-    final host = await p.hosts.insert(
-      alias: 'web',
-      address: '10.0.0.8',
-      port: 22,
-      username: 'ops',
-    );
-    expect((await p.hosts.get(host.id))!.trustedKeyFp, isNull);
+  test(
+    'setTrustedKeyFp stores the fingerprint and skips a repeat write',
+    () async {
+      final p = phone();
+      final host = await p.hosts.insert(
+        alias: 'web',
+        address: '10.0.0.8',
+        port: 22,
+        username: 'ops',
+      );
+      expect((await p.hosts.get(host.id))!.trustedKeyFp, isNull);
 
-    await p.hosts.setTrustedKeyFp(host.id, fp);
-    expect((await p.hosts.get(host.id))!.trustedKeyFp, fp);
+      await p.hosts.setTrustedKeyFp(host.id, fp);
+      expect((await p.hosts.get(host.id))!.trustedKeyFp, fp);
 
-    final before = (await (p.db.select(p.db.hosts)
-              ..where((t) => t.id.equals(host.id)))
-            .getSingle())
-        .updatedAt;
-    await p.hosts.setTrustedKeyFp(host.id, fp);
-    final after = (await (p.db.select(p.db.hosts)
-              ..where((t) => t.id.equals(host.id)))
-            .getSingle())
-        .updatedAt;
-    expect(after, before, reason: 'same value must not write');
+      final before = (await (p.db.select(
+        p.db.hosts,
+      )..where((t) => t.id.equals(host.id))).getSingle()).updatedAt;
+      await p.hosts.setTrustedKeyFp(host.id, fp);
+      final after = (await (p.db.select(
+        p.db.hosts,
+      )..where((t) => t.id.equals(host.id))).getSingle()).updatedAt;
+      expect(after, before, reason: 'same value must not write');
 
-    await p.hosts.setTrustedKeyFp(host.id, 'SHA256:other');
-    expect((await p.hosts.get(host.id))!.trustedKeyFp, 'SHA256:other');
-  });
+      await p.hosts.setTrustedKeyFp(host.id, 'SHA256:other');
+      expect((await p.hosts.get(host.id))!.trustedKeyFp, 'SHA256:other');
+    },
+  );
 
-  test('setting trustedKeyFp does not bump updatedAt (no vault churn)',
-      () async {
-    final p = phone();
-    final host = await p.hosts.insert(
-      alias: 'web',
-      address: '10.0.0.8',
-      port: 22,
-      username: 'ops',
-    );
-    final before = (await (p.db.select(p.db.hosts)
-              ..where((t) => t.id.equals(host.id)))
-            .getSingle())
-        .updatedAt;
-    await p.hosts.setTrustedKeyFp(host.id, fp);
-    final after = (await (p.db.select(p.db.hosts)
-              ..where((t) => t.id.equals(host.id)))
-            .getSingle())
-        .updatedAt;
-    expect(after, before);
-  });
+  test(
+    'setting trustedKeyFp does not bump updatedAt (no vault churn)',
+    () async {
+      final p = phone();
+      final host = await p.hosts.insert(
+        alias: 'web',
+        address: '10.0.0.8',
+        port: 22,
+        username: 'ops',
+      );
+      final before = (await (p.db.select(
+        p.db.hosts,
+      )..where((t) => t.id.equals(host.id))).getSingle()).updatedAt;
+      await p.hosts.setTrustedKeyFp(host.id, fp);
+      final after = (await (p.db.select(
+        p.db.hosts,
+      )..where((t) => t.id.equals(host.id))).getSingle()).updatedAt;
+      expect(after, before);
+    },
+  );
 
   group('trustedKeyFp stays on this phone', () {
-    Future<({KelolaDatabase db, HostRepository hosts, VaultStore store, String id})>
-        withFp() async {
+    Future<
+      ({KelolaDatabase db, HostRepository hosts, VaultStore store, String id})
+    >
+    withFp() async {
       final p = phone();
       final host = await p.hosts.insert(
         alias: 'web',
@@ -171,7 +176,9 @@ CREATE TABLE hosts (
       final p = await withFp();
       final snap = await p.store.snapshot();
       expectClean(jsonEncode(encodeVaultPlaintext(snap)));
-      final backup = await p.store.backupSnapshot(appVersion: '0.9.0 · build 1');
+      final backup = await p.store.backupSnapshot(
+        appVersion: '0.9.0 · build 1',
+      );
       final backupJson = jsonEncode(encodeVaultPlaintext(backup));
       expect(backupJson, isNot(contains('trustedKeyFp')));
       expect(backupJson, isNot(contains(fp)));
@@ -197,72 +204,82 @@ CREATE TABLE hosts (
       expectClean(jsonEncode(encodeVaultPlaintext(opened)));
     });
 
-    VaultRecord evilHost(String id, {String address = '10.0.0.8'}) =>
-        VaultRecord(
-          id: id,
-          kind: VaultRecordKind.host,
-          updatedAt: DateTime.now().toUtc().add(const Duration(minutes: 5)),
-          deviceId: 'other-phone',
-          payload: {
-            'alias': 'web',
-            'address': address,
-            'port': 22,
-            'username': 'ops',
-            'keyAlias': 'k',
-            'trustedKeyFp': 'SHA256:evil',
-          },
-        );
+    VaultRecord evilHost(
+      String id, {
+      String address = '10.0.0.8',
+      String alias = 'web',
+    }) => VaultRecord(
+      id: id,
+      kind: VaultRecordKind.host,
+      updatedAt: DateTime.now().toUtc().add(const Duration(minutes: 5)),
+      deviceId: 'other-phone',
+      payload: {
+        'alias': alias,
+        'address': address,
+        'port': 22,
+        'username': 'ops',
+        'keyAlias': 'k',
+        'trustedKeyFp': 'SHA256:evil',
+      },
+    );
 
     Future<String?> storedFp(KelolaDatabase db, String id) async {
-      final row = await (db.select(db.hosts)..where((t) => t.id.equals(id)))
-          .getSingle();
+      final row = await (db.select(
+        db.hosts,
+      )..where((t) => t.id.equals(id))).getSingle();
       return row.trustedKeyFp;
     }
 
-    test('an incoming host record cannot set trustedKeyFp (applyPlan)',
-        () async {
-      final p = phone();
-      // New host through the import planner.
-      final plan = planVaultImport(
-        local: await p.store.localRecords(),
-        incoming: [evilHost('new-host', address: '10.9.9.9')],
-        mode: VaultImportMode.merge,
-        now: DateTime.now().toUtc(),
-      );
-      await p.store.applyPlan(plan);
-      expect(await storedFp(p.db, 'new-host'), isNull);
+    test(
+      'an incoming host record cannot set trustedKeyFp (applyPlan)',
+      () async {
+        final p = phone();
+        // New host through the import planner.
+        final plan = planVaultImport(
+          local: await p.store.localRecords(),
+          incoming: [evilHost('new-host', address: '10.9.9.9')],
+          mode: VaultImportMode.merge,
+          now: DateTime.now().toUtc(),
+        );
+        await p.store.applyPlan(plan);
+        expect(await storedFp(p.db, 'new-host'), isNull);
 
-      // Existing host with a real value: the incoming record must not touch it.
-      final existing = await withFp();
-      final plan2 = planVaultImport(
-        local: await existing.store.localRecords(),
-        incoming: [evilHost(existing.id)],
-        mode: VaultImportMode.merge,
-        now: DateTime.now().toUtc(),
-      );
-      await existing.store.applyPlan(plan2);
-      expect(await storedFp(existing.db, existing.id), fp);
-    });
+        // Existing host with a real value: the newer incoming record renames
+        // the host (so merge really applied it) but must not touch the pin.
+        final existing = await withFp();
+        final plan2 = planVaultImport(
+          local: await existing.store.localRecords(),
+          incoming: [evilHost(existing.id, alias: 'web-renamed')],
+          mode: VaultImportMode.merge,
+          now: DateTime.now().toUtc(),
+        );
+        await existing.store.applyPlan(plan2);
+        expect((await existing.hosts.get(existing.id))!.alias, 'web-renamed');
+        expect(await storedFp(existing.db, existing.id), fp);
+      },
+    );
 
-    test('an incoming host record cannot set trustedKeyFp (sync apply)',
-        () async {
-      final p = phone();
-      final diff = diffVault(
-        local: await p.store.localRecords(),
-        incoming: [evilHost('new-host', address: '10.9.9.9')],
-      );
-      expect(diff.added, hasLength(1));
-      await p.store.apply(diff);
-      expect(await storedFp(p.db, 'new-host'), isNull);
+    test(
+      'an incoming host record cannot set trustedKeyFp (sync apply)',
+      () async {
+        final p = phone();
+        final diff = diffVault(
+          local: await p.store.localRecords(),
+          incoming: [evilHost('new-host', address: '10.9.9.9')],
+        );
+        expect(diff.added, hasLength(1));
+        await p.store.apply(diff);
+        expect(await storedFp(p.db, 'new-host'), isNull);
 
-      final existing = await withFp();
-      final diff2 = diffVault(
-        local: await existing.store.localRecords(),
-        incoming: [evilHost(existing.id)],
-      );
-      expect(diff2.updated, hasLength(1));
-      await existing.store.apply(diff2);
-      expect(await storedFp(existing.db, existing.id), fp);
-    });
+        final existing = await withFp();
+        final diff2 = diffVault(
+          local: await existing.store.localRecords(),
+          incoming: [evilHost(existing.id)],
+        );
+        expect(diff2.updated, hasLength(1));
+        await existing.store.apply(diff2);
+        expect(await storedFp(existing.db, existing.id), fp);
+      },
+    );
   });
 }

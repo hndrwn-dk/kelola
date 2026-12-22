@@ -33,7 +33,21 @@ String handoffVerificationCode(Uint8List pkBlob, Uint8List x, Uint8List n) {
     ..add(pkBlob)
     ..add(x)
     ..add(n);
-  final digest = sha256.convert(input.takeBytes());
-  final s = base32Rfc4648(digest.bytes).substring(0, 8);
+  return _codeOf(sha256.convert(input.takeBytes()).bytes);
+}
+
+/// The file code the old phone shows after sealing: first 8 base32
+/// characters of SHA-256("kelola-handoff-file-v1" || headerBytes), as
+/// `XXXX-XXXX`. [headerBytes] are the exact header JSON bytes (the AES-GCM
+/// AAD), so the new phone computes the same code from the file it opens.
+String handoffFileCode(Uint8List headerBytes) {
+  final input = BytesBuilder(copy: false)
+    ..add(utf8.encode('kelola-handoff-file-v1'))
+    ..add(headerBytes);
+  return _codeOf(sha256.convert(input.takeBytes()).bytes);
+}
+
+String _codeOf(List<int> digest) {
+  final s = base32Rfc4648(digest).substring(0, 8);
   return '${s.substring(0, 4)}-${s.substring(4)}';
 }

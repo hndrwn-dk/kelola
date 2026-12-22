@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/app.dart';
 import 'package:kelola/design/kelola_components.dart';
+import 'package:kelola/design/kelola_theme.dart' show KelolaType;
 import 'package:kelola/data/db/database.dart';
 import 'package:kelola/data/db/host_repository.dart';
 import 'package:kelola/data/db/tunnel_repository.dart';
@@ -152,6 +153,24 @@ class _TextQrSource extends HandoffQrSource {
     _onText = onText;
     _onUnavailable = onUnavailable;
     return const SizedBox(key: Key('fake-camera'), height: 100);
+  }
+}
+
+/// A log whose insert always fails.
+class _BrokenLog extends HandoffEventLog {
+  _BrokenLog(super.db);
+
+  @override
+  Future<void> record({
+    required String role,
+    required String peerLabel,
+    required String peerKeyFp,
+    String? hostId,
+    required String action,
+    required String result,
+    String? errorExcerpt,
+  }) async {
+    throw StateError('insert failed for $peerKeyFp');
   }
 }
 
@@ -404,6 +423,25 @@ void main() {
       );
     });
 
+    test('a failed mismatch log still drops the payload; prints the type',
+        () async {
+      final printed = <String>[];
+      final saved = debugPrint;
+      debugPrint = (String? m, {int? wrapWidth}) => printed.add(m ?? '');
+      addTearDown(() => debugPrint = saved);
+      final run = OldPhoneHandoff(
+        ownKeyPart: _oldKeyPart,
+        now: () => now,
+        log: _BrokenLog(db),
+      );
+      expect(run.accept(qrText), isNull);
+      await run.rejectCodes();
+      expect(run.scanned, isNull);
+      expect(printed, hasLength(1));
+      expect(printed.single, startsWith('handoff event log write failed: '));
+      expect(printed.single, isNot(contains(_newFp)));
+    });
+
     test('a new QR drops an earlier Codes match', () {
       final run = newRun();
       expect(run.accept(qrText), isNull);
@@ -480,6 +518,11 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('fake-camera')), findsNothing);
       expect(find.textContaining('camera is not available'), findsOneWidget);
+      // The fallback names a direct channel, not any messaging app.
+      expect(
+        find.textContaining('Nearby Share or Quick Share'),
+        findsOneWidget,
+      );
       await tester.enterText(find.byType(TextField), '  $qrText\n');
       await tester.tap(find.text('Check'));
       await tester.pump();
@@ -614,6 +657,49 @@ void main() {
       expect(find.text('2 of 4 selected'), findsOneWidget);
     });
 
+    test('a host behind a read-only jump host is blocked', () {
+      const bastion = Host(
+        id: 'b',
+        alias: 'bastion',
+        address: '10.0.0.1',
+        port: 22,
+        username: 'ops',
+        keyAlias: 'kelola-user',
+        readOnly: true,
+      );
+      const inner = Host(
+        id: 'i',
+        alias: 'inner',
+        address: '10.0.0.2',
+        port: 22,
+        username: 'ops',
+        keyAlias: 'kelola-user',
+        jumpHostId: 'b',
+      );
+      const deep = Host(
+        id: 'd',
+        alias: 'deep',
+        address: '10.0.0.3',
+        port: 22,
+        username: 'ops',
+        keyAlias: 'kelola-user',
+        jumpHostId: 'i',
+      );
+      final byId = {for (final h in [bastion, inner, deep]) h.id: h};
+      expect(
+        handoffHostBlockedReason(inner, missing: const {}, byId: byId),
+        'Jump host bastion is read-only: add the key by hand',
+      );
+      expect(
+        handoffHostBlockedReason(deep, missing: const {}, byId: byId),
+        'Jump host bastion is read-only: add the key by hand',
+      );
+      expect(
+        defaultHandoffSelection([bastion, inner, deep], missing: const {}),
+        isEmpty,
+      );
+    });
+
     testWidgets('group chips filter with counts; no hosts gives an empty '
         'state', (tester) async {
       await addHost(tester, 'web1', tags: ['web']);
@@ -700,6 +786,13 @@ void main() {
       expect(find.text('KEY ADDED'), findsOneWidget);
       expect(find.text('Key added: 1 · Needs manual setup: 1'), findsOneWidget);
       expect(find.text('Send to new phone'), findsOneWidget);
+      expect(
+        find.text(
+          'Sends your host list, sealed so only the new phone can open '
+          'it. No private keys or passwords are in it.',
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('Cancel skips queued hosts; running ones finish', (
@@ -787,6 +880,20 @@ void main() {
       ))!;
       expect(opened.header.toKeyFp, _newFp);
       expect(opened.header.fromLabel, 'Old Pixel 7');
+      // The old phone shows the code the new phone computes from the file.
+      expect(find.text('File code'), findsOneWidget);
+      expect(find.text(opened.fileCode), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.text(opened.fileCode)).style?.fontFamily,
+        KelolaType.mono(color: Colors.white).fontFamily,
+      );
+      expect(
+        find.text(
+          'Your new phone will show this code before it imports. '
+          'Only import if they match.',
+        ),
+        findsOneWidget,
+      );
       final info = parseHandoffInfo(opened.plain);
       expect(info.oldKey, _oldKeyPart);
       expect(info.oldKeyFp, OpensshEcdsaP256.fingerprintSha256(_oldBlob));

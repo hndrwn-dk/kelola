@@ -70,8 +70,8 @@ void main() {
     );
     final qr = encodeHandoffQr(p);
     expect(qr, startsWith('kelola-handoff:'));
-    // The brief's 400 limit holds for the key part, but the whole QR with
-    // the fixed fields is 422 chars (label "Pixel 8"): see the report.
+    // The key part fits in 400 chars; the whole QR (label "Pixel 8") is
+    // 422 chars, over the spec's 400 target; reported to owner.
     expect(pk.length, lessThanOrEqualTo(400));
     expect(qr.length, 422);
     final longest = HandoffPayload(

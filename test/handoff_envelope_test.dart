@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/domain/handoff/handoff_envelope.dart';
+import 'package:kelola/domain/handoff/verification_code.dart';
 import 'package:kelola/domain/vault/vault.dart';
 import 'package:kelola/domain/vault/vault_backup.dart';
 import 'package:kelola/domain/vault/vault_crypto.dart';
@@ -86,6 +87,35 @@ void main() {
       expect(await key.extractBytes(), await expected.extractBytes());
       expect(await key.extractBytes(), hasLength(32));
     });
+
+    test('deriveHandoffKey fixed-hex vector (independent HKDF)', () async {
+      // Same inputs as above. Expected value computed once with Python
+      // `cryptography` 45.0.5 (not the Dart package under test):
+      //   python -I -c "from cryptography.hazmat.primitives.kdf.hkdf import HKDF; from cryptography.hazmat.primitives import hashes; print(HKDF(algorithm=hashes.SHA256(), length=32, salt=bytes(0xa0+i for i in range(16)), info=b'kelola-handoff-v1'+bytes(0x40+i for i in range(32))+bytes(0x80+i for i in range(32))).derive(bytes(range(32))).hex())"
+      final key = await deriveHandoffKey(
+        SecretKey(List.generate(32, (i) => i)),
+        Uint8List.fromList(List.generate(16, (i) => 0xa0 + i)),
+        List.generate(32, (i) => 0x40 + i),
+        List.generate(32, (i) => 0x80 + i),
+      );
+      expect(
+        toHex(await key.extractBytes()),
+        'ae601476821cd49ce23e1195a1c0394931f93e422b43ba185f1dcda88f85d27a',
+      );
+    });
+
+    test('handoffFileCode vector', () {
+      // headerBytes = ASCII {"kind":"handoff"} (18 bytes, written out below).
+      // Independent cross-check in Git Bash (coreutils); it prints 5H4SITLN,
+      // the code without its dash:
+      //   { printf 'kelola-handoff-file-v1'; printf '%s' '{"kind":"handoff"}'; } | sha256sum | cut -d' ' -f1 | xxd -r -p | base32 | cut -c1-8
+      final header = Uint8List.fromList([
+        0x7b, 0x22, 0x6b, 0x69, 0x6e, 0x64, 0x22, 0x3a, 0x22, //
+        0x68, 0x61, 0x6e, 0x64, 0x6f, 0x66, 0x66, 0x22, 0x7d,
+      ]);
+      expect(utf8.decode(header), '{"kind":"handoff"}');
+      expect(handoffFileCode(header), '5H4S-ITLN');
+    });
   });
 
   // Fixed session material.
@@ -124,7 +154,10 @@ void main() {
     oldEph = await X25519().newKeyPairFromSeed(List.generate(32, (i) => 99 - i));
   });
 
-  Future<String> seal({VaultPlaintext? plain, HandoffHeaderInfo? hdr}) =>
+  Future<SealedHandoff> sealed({
+    VaultPlaintext? plain,
+    HandoffHeaderInfo? hdr,
+  }) =>
       sealHandoff(
         bundle: plain ?? bundle(),
         newEphPub: newPub,
@@ -133,6 +166,9 @@ void main() {
         oldEph: oldEph,
         iv: iv,
       );
+
+  Future<String> seal({VaultPlaintext? plain, HandoffHeaderInfo? hdr}) async =>
+      (await sealed(plain: plain, hdr: hdr)).file;
 
   Map<String, Object?> outer(String raw) =>
       Map<String, Object?>.from(jsonDecode(raw) as Map);
@@ -174,11 +210,43 @@ void main() {
       expect(await seal(), await seal());
     });
 
+    test('both sides compute the same file code from the header bytes',
+        () async {
+      final s = await sealed();
+      final o = outer(s.file);
+      // The exposed bytes are the exact AAD carried in the file.
+      expect(s.headerBytes, b64url(o['header']! as String));
+      expect(s.fileCode, handoffFileCode(s.headerBytes));
+      expect(s.fileCode, matches(RegExp(r'^[A-Z2-7]{4}-[A-Z2-7]{4}$')));
+      final opened = await openHandoff(s.file, newEph: newEph, n: n);
+      expect(opened.headerBytes, s.headerBytes);
+      expect(opened.fileCode, s.fileCode);
+    });
+
+    test('a changed header gives a different file code', () async {
+      final a = await sealed();
+      final b = await sealed(
+        hdr: HandoffHeaderInfo(
+          createdAt: info.createdAt.add(const Duration(seconds: 1)),
+          appVersion: info.appVersion,
+          fromLabel: info.fromLabel,
+          toKeyFp: toKeyFp,
+        ),
+      );
+      expect(b.headerBytes, isNot(a.headerBytes));
+      expect(b.fileCode, isNot(a.fileCode));
+      final flipped = Uint8List.fromList(a.headerBytes);
+      flipped[flipped.length - 2] ^= 0x01;
+      expect(handoffFileCode(flipped), isNot(a.fileCode));
+    });
+
     test('without test overrides each seal uses a fresh key and IV', () async {
-      final a = await sealHandoff(
-          bundle: bundle(), newEphPub: newPub, n: n, info: info);
-      final b = await sealHandoff(
-          bundle: bundle(), newEphPub: newPub, n: n, info: info);
+      final a = (await sealHandoff(
+              bundle: bundle(), newEphPub: newPub, n: n, info: info))
+          .file;
+      final b = (await sealHandoff(
+              bundle: bundle(), newEphPub: newPub, n: n, info: info))
+          .file;
       expect(outer(a)['iv'], isNot(outer(b)['iv']));
       expect(outer(a)['header'], isNot(outer(b)['header']));
       final opened = await openHandoff(a, newEph: newEph, n: n);

@@ -119,6 +119,8 @@ void main() {
     await pumpScreen(tester);
     final s = (await store.current())!;
     final raw = await copyQr(tester);
+    // The copy names a direct channel, not any messaging app.
+    expect(find.textContaining('Nearby Share or Quick Share'), findsOneWidget);
     final p = parseHandoffQr(raw, now: now, ownPkKeyPart: _otherKeyPart);
     expect(p.pk, 'ecdsa-sha2-nistp256 ${base64Encode(_ownBlob)}');
     expect(p.x, s.ephPublic);
@@ -181,27 +183,28 @@ void main() {
     expect(p.n, second.n);
   });
 
-  testWidgets('the QR timestamp refreshes every 10 min, the code stays', (
+  testWidgets('the QR timestamp refreshes every 5 min, the code stays', (
     tester,
   ) async {
+    expect(kHandoffQrRefresh, const Duration(minutes: 5));
     await pumpScreen(tester);
     final s = (await store.current())!;
     final code = handoffVerificationCode(_ownBlob, s.ephPublic, s.n);
     final before = await copyQr(tester);
 
-    now = now.add(kHandoffQrRefresh);
+    now = now.add(const Duration(minutes: 5));
     await tester.pump(const Duration(seconds: 1));
 
     final after = await copyQr(tester);
     expect(after, isNot(before));
     final p0 = parseHandoffQr(
       before,
-      now: now.subtract(kHandoffQrRefresh),
+      now: now.subtract(const Duration(minutes: 5)),
       ownPkKeyPart: _otherKeyPart,
     );
     final p = parseHandoffQr(after, now: now, ownPkKeyPart: _otherKeyPart);
     expect(p.ts, now.millisecondsSinceEpoch ~/ 1000);
-    expect(p.ts - p0.ts, kHandoffQrRefresh.inSeconds);
+    expect(p.ts - p0.ts, 300);
     // Only ts moved: same key, x, n and label, so the same code.
     expect(p.pk, p0.pk);
     expect(p.x, p0.x);
@@ -209,7 +212,7 @@ void main() {
     expect(p.n, s.n);
     expect(p.label, p0.label);
     expect(find.text(code), findsOneWidget);
-    expect(find.textContaining('50:00'), findsOneWidget);
+    expect(find.textContaining('55:00'), findsOneWidget);
   });
 
   testWidgets('after 60 min the QR goes and Start again brings a new one', (

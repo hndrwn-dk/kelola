@@ -70,6 +70,47 @@ class KeyActivityScreen extends ConsumerWidget {
   }
 }
 
+/// Words for a stored `handoff_events.role`.
+String keyActivityRoleWords(String role) =>
+    role == 'old' ? 'Old phone' : 'New phone';
+
+/// Words for a stored `handoff_events.action`. An unknown value (from a
+/// newer build) is shown as stored.
+String keyActivityActionWords(String action) => switch (action) {
+  'rollout' => 'Add key',
+  'bundle' => 'Send file',
+  _ => action,
+};
+
+/// Words for a stored `handoff_events.result` (the enum names in
+/// handoff_results.dart and `OldPhoneEventResult`). An unknown value is
+/// shown as stored.
+String keyActivityResultWords(String result) => switch (result) {
+  // RolloutResult
+  'added' => 'Key added',
+  'alreadyPresent' => 'Key already there',
+  'symlink' => 'Key file is a link',
+  'notWritable' => 'Key file not writable',
+  'readOnlyHost' => 'Read-only host',
+  'failed' => 'Failed',
+  'skipped' => 'Skipped',
+  'unreachable' => 'Unreachable',
+  // OldPhoneEventResult
+  'codeMismatch' => 'Codes did not match',
+  'shared' => 'Sent',
+  'dismissed' => 'Not sent',
+  // VerifyResult
+  'verified' => 'Login works',
+  'authFailed' => 'Login refused',
+  'hostKeyMismatch' => 'Host key changed',
+  // RevokeResult
+  'revoked' => 'Old key removed',
+  'notPresent' => 'Old key not there',
+  'refusedNoNewKey' => 'Kept: new key not working',
+  'oldKeyHasOptions' => 'Old key has options',
+  _ => result,
+};
+
 String _stamp(DateTime t) {
   final u = t.toUtc();
   String two(int n) => n.toString().padLeft(2, '0');
@@ -86,7 +127,6 @@ class _EventRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.kc;
-    final role = row.role == 'old' ? 'Old phone' : 'New phone';
     final excerpt = row.errorExcerpt;
     return Container(
       padding: const EdgeInsets.all(12),
@@ -104,7 +144,9 @@ class _EventRow extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            '$role · ${row.action} · ${row.result}',
+            '${keyActivityRoleWords(row.role)} · '
+            '${keyActivityActionWords(row.action)} · '
+            '${keyActivityResultWords(row.result)}',
             style: KelolaType.body(color: c.text, size: 13),
           ),
           const SizedBox(height: 4),

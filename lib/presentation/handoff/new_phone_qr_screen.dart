@@ -17,7 +17,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 /// M60.2 new phone: shows the setup QR and the verification code while it
 /// waits for the old phone. The session (ephemeral key and nonce) lives in
 /// secure storage for 60 minutes, so leaving and reopening this screen shows
-/// the same code; the QR's timestamp is redrawn every 10 minutes.
+/// the same code; the QR's timestamp is redrawn every 5 minutes.
 class NewPhoneQrScreen extends ConsumerStatefulWidget {
   const NewPhoneQrScreen({super.key});
 
@@ -182,7 +182,12 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Copied. Paste it on your old phone.')),
+      const SnackBar(
+        content: Text(
+          'Copied. Send it to your old phone with Nearby Share or Quick '
+          'Share, then paste it there.',
+        ),
+      ),
     );
   }
 

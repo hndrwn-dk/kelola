@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:kelola/data/handoff/handoff_event_log.dart';
 import 'package:kelola/data/ssh/session_pool.dart';
 import 'package:kelola/data/ssh/ssh_error_text.dart';
@@ -113,9 +114,10 @@ class RolloutRunner {
           result: result.name,
           errorExcerpt: safe,
         );
-      } catch (_) {
+      } catch (e) {
         // The log is a local record; a failed insert must not hide the
-        // host's result from the progress screen.
+        // host's result from the progress screen. Only the type is printed.
+        debugPrint('handoff event log write failed: ${e.runtimeType}');
       }
       out.add(RolloutProgress(
         hostId: host.id,

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/data/db/database.dart';
 import 'package:kelola/data/db/host_repository.dart';
@@ -131,6 +132,24 @@ class _MemoryLog extends HandoffEventLog {
   }
 }
 
+/// A log whose insert always fails, with a message that must not be printed.
+class _BrokenLog extends HandoffEventLog {
+  _BrokenLog() : super(KelolaDatabase.memory());
+
+  @override
+  Future<void> record({
+    required String role,
+    required String peerLabel,
+    required String peerKeyFp,
+    String? hostId,
+    required String action,
+    required String result,
+    String? errorExcerpt,
+  }) async {
+    throw StateError('secret detail web-1');
+  }
+}
+
 /// What the script reports for an `added` run, through the real parser.
 RolloutResult _added(HandoffRolloutProbe probe) =>
     probe.parse('KELOLA_RESULT=added\n', '', 0);
@@ -166,6 +185,22 @@ void main() {
         for (final e in events.where((e) => e.state == RolloutState.done))
           e.hostId: e,
       };
+
+  test('a failed log write still reports the host and prints only its type',
+      () async {
+    final printed = <String>[];
+    final saved = debugPrint;
+    debugPrint = (String? m, {int? wrapWidth}) => printed.add(m ?? '');
+    addTearDown(() => debugPrint = saved);
+    final pool = _FakePool(repo, (host, probe) async => _added(probe));
+    final runner = RolloutRunner(pool: pool, log: _BrokenLog());
+    final events = await runAll(runner, [_host('h1')]);
+    expect(finals(events)['h1']!.result, RolloutResult.added);
+    expect(printed, hasLength(1));
+    expect(printed.single, contains('StateError'));
+    expect(printed.single, isNot(contains('secret detail')));
+    expect(printed.single, isNot(contains('web-1')));
+  });
 
   test('never more than 4 hosts at once, with 9 hosts', () async {
     final pool = _FakePool(repo, (host, probe) async {

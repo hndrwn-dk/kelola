@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:kelola/domain/handoff/handoff_payload.dart';
+import 'package:kelola/domain/handoff/verification_code.dart';
 import 'package:kelola/domain/vault/vault.dart';
 
 /// M60.2 §3.8 with owner note 2: the handoff file the old phone sends.
@@ -86,10 +87,33 @@ class HandoffHeaderInfo {
 }
 
 class OpenedHandoff {
-  const OpenedHandoff({required this.plain, required this.header});
+  const OpenedHandoff({
+    required this.plain,
+    required this.header,
+    required this.headerBytes,
+  });
 
   final VaultPlaintext plain;
   final HandoffHeaderInfo header;
+
+  /// The exact header JSON bytes from the file (the AES-GCM AAD).
+  final Uint8List headerBytes;
+
+  /// [handoffFileCode] of [headerBytes]: what the old phone showed.
+  String get fileCode => handoffFileCode(headerBytes);
+}
+
+/// What [sealHandoff] returns: the file to send and the exact header JSON
+/// bytes sealed into it (the AES-GCM AAD), for the file code.
+class SealedHandoff {
+  const SealedHandoff({required this.file, required this.headerBytes});
+
+  /// The envelope JSON (format unchanged).
+  final String file;
+  final Uint8List headerBytes;
+
+  /// [handoffFileCode] of [headerBytes], shown on the old phone.
+  String get fileCode => handoffFileCode(headerBytes);
 }
 
 /// X25519 with the all-zero result (a low-order peer key) refused.
@@ -180,7 +204,7 @@ Future<List<int>> _handoffDecrypt(
 /// [oldEph] and [iv] are for tests only (test/handoff_architecture_test.dart
 /// refuses them anywhere in lib/). Otherwise a fresh ephemeral key pair
 /// and IV are made, and the key pair reference is dropped before returning.
-Future<String> sealHandoff({
+Future<SealedHandoff> sealHandoff({
   required VaultPlaintext bundle,
   required SimplePublicKey newEphPub,
   required Uint8List n,
@@ -213,7 +237,7 @@ Future<String> sealHandoff({
   eph = null;
   final key = await deriveHandoffKey(shared, n, oldPub, newEphPub.bytes);
 
-  final header = utf8.encode(jsonEncode(<String, Object>{
+  final header = Uint8List.fromList(utf8.encode(jsonEncode(<String, Object>{
     'kind': kHandoffEnvelopeKind,
     'ephPub': _b64urlNoPad(oldPub),
     'n': _b64urlNoPad(n),
@@ -221,7 +245,7 @@ Future<String> sealHandoff({
     'appVersion': info.appVersion,
     'fromLabel': sanitizeDeviceLabel(info.fromLabel),
     'toKeyFp': info.toKeyFp,
-  }));
+  })));
   // The opener caps the decompressed JSON and the whole file, so check the
   // same two sizes here: a bundle that seals must also open.
   final json = utf8.encode(jsonEncode(encodeVaultPlaintext(bundle)));
@@ -242,7 +266,10 @@ Future<String> sealHandoff({
   if (envelope.length > kHandoffMaxFileBytes) {
     throw ArgumentError('sealed file is too large');
   }
-  return envelope;
+  return SealedHandoff(
+    file: envelope,
+    headerBytes: Uint8List.fromList(header),
+  );
 }
 
 /// Opens a file from [sealHandoff] with this setup session's ephemeral key
@@ -360,7 +387,11 @@ Future<OpenedHandoff> openHandoff(
   } catch (_) {
     throw const HandoffFileDamaged('records are not well formed');
   }
-  return OpenedHandoff(plain: plain, header: info);
+  return OpenedHandoff(
+    plain: plain,
+    header: info,
+    headerBytes: Uint8List.fromList(headerBytes),
+  );
 }
 
 /// Gunzips [gz] in a stream, throwing [HandoffFileDamaged] once the output

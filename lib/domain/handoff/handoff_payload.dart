@@ -6,7 +6,8 @@ import 'package:kelola/domain/handoff/ssh_public_key.dart';
 const String kHandoffQrPrefix = 'kelola-handoff:';
 const Duration kHandoffQrMaxAge = Duration(seconds: 600);
 const Duration kHandoffQrMaxSkew = Duration(seconds: 120);
-const Duration kHandoffQrRefresh = Duration(minutes: 10);
+/// Half of [kHandoffQrMaxAge], so a QR on screen is never close to expiry.
+const Duration kHandoffQrRefresh = Duration(minutes: 5);
 
 /// A scanned string longer than this is never a handoff QR (a real one is
 /// about 420 characters), so it is refused before any decoding.

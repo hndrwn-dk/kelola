@@ -109,6 +109,48 @@ void main() {
     expect(hits, isEmpty, reason: hits.join('\n'));
   });
 
+  test('providers.dart wires handoff only through handoff-named providers',
+      () {
+    // fleet -> providers.dart -> handoff is a real import path; the fleet
+    // test above stops at providers.dart and relies on its wiring regex
+    // (`ref.read(handoff…` / `ref.watch(handoff…`). That only holds while
+    // providers.dart imports the two files below and every provider built
+    // from their types is named `handoff…`.
+    const allowed = {
+      'lib/data/handoff/handoff_event_log.dart',
+      'lib/data/handoff/rollout_runner.dart',
+    };
+    final src = File(p.join(lib, 'providers.dart')).readAsStringSync();
+    String typesOf(String path) => File(p.join(root, path)).readAsStringSync();
+    final hits = providersHandoffHits(src, allowed: allowed, typesOf: typesOf);
+    expect(hits, isEmpty, reason: hits.join('\n'));
+    // The check itself catches a stray import and a misnamed provider.
+    expect(
+      providersHandoffHits(
+        "import 'package:kelola/data/handoff/handoff_share.dart';\n$src",
+        allowed: allowed,
+        typesOf: typesOf,
+      ),
+      isNotEmpty,
+    );
+    expect(
+      providersHandoffHits(
+        "import 'data/handoff/handoff_session_store.dart';\n$src",
+        allowed: allowed,
+        typesOf: typesOf,
+      ),
+      isNotEmpty,
+    );
+    expect(
+      providersHandoffHits(
+        '$src\nfinal eventLogProvider =\n    Provider<HandoffEventLog>((ref) => x);\n',
+        allowed: allowed,
+        typesOf: typesOf,
+      ),
+      isNotEmpty,
+    );
+  });
+
   test('handoff and vault domain/data never reach private-key internals', () {
     const forbidden = {
       'lib/data/keystore/method_channel_hardware_signer.dart',
@@ -318,6 +360,78 @@ class R {
   });
 }
 
+/// Problems with how [providersSource] (lib/providers.dart) reaches handoff:
+/// - it may import or export only the files in [allowed] from a
+///   `lib/*/handoff/` folder;
+/// - every top-level `final x = …` declaration that names a public type
+///   declared in those files must be called `handoff…`, so fleet code that
+///   reads it trips the `ref.(read|watch)(handoff` check.
+/// [typesOf] returns the source of a repo-relative path.
+List<String> providersHandoffHits(
+  String providersSource, {
+  required Set<String> allowed,
+  required String Function(String path) typesOf,
+}) {
+  final hits = <String>[];
+  final directive = RegExp(
+    r'''^\s*(?:import|export)\s+['"]([^'"]+)['"]''',
+    multiLine: true,
+  );
+  final imported = <String>{};
+  for (final m in directive.allMatches(providersSource)) {
+    final uri = m[1]!;
+    final String path;
+    if (uri.startsWith('package:kelola/')) {
+      path = 'lib/${uri.substring('package:kelola/'.length)}';
+    } else if (!uri.contains(':')) {
+      path = p.posix.normalize('lib/$uri');
+    } else {
+      continue;
+    }
+    if (RegExp(r'^lib/[^/]+/handoff/').hasMatch(path) ||
+        path == 'lib/domain/probes/handoff_probes.dart') {
+      imported.add(path);
+      if (!allowed.contains(path)) {
+        hits.add('providers.dart imports $path');
+      }
+    }
+  }
+  final types = <String>{};
+  final decl = RegExp(
+    r'^(?:(?:abstract|sealed|final|base|interface)\s+)*'
+    r'(?:class|enum|typedef|mixin)\s+([A-Z]\w*)',
+    multiLine: true,
+  );
+  for (final path in imported.intersection(allowed)) {
+    types.addAll(decl.allMatches(typesOf(path)).map((m) => m[1]!));
+  }
+  if (types.isEmpty) {
+    return hits;
+  }
+  final typeRe = RegExp('\\b(?:${types.join('|')})\\b');
+  // Split into top-level chunks: each starts at a line with no indent that is
+  // not a closing bracket, so a multi-line provider stays in one chunk.
+  final code = providersSource
+      .replaceAll(RegExp(r'/\*[\s\S]*?\*/'), ' ')
+      .replaceAll(RegExp(r'//[^\n]*'), ' ');
+  final starts = RegExp(r'^(?=[^\s})\]])', multiLine: true)
+      .allMatches(code)
+      .map((m) => m.start)
+      .toList()
+    ..add(code.length);
+  for (var i = 0; i < starts.length - 1; i++) {
+    final chunk = code.substring(starts[i], starts[i + 1]);
+    final name = RegExp(r'^final\s+(\w+)\s*=').firstMatch(chunk)?[1];
+    if (name == null || !typeRe.hasMatch(chunk)) {
+      continue;
+    }
+    if (!name.startsWith('handoff')) {
+      hits.add('providers.dart: $name uses a handoff type but is not handoff…');
+    }
+  }
+  return hits;
+}
+
 /// SHA-256 of the whitespace-normalised `assertFleetReadOnly` function on main.
 const _assertFleetReadOnlyHash =
     '3afb8e38315e5ca27c35696e492def16ec32325a673e1bfe3348b4bb2735ffbf';
@@ -334,8 +448,9 @@ const _assertFleetReadOnlyHash =
 /// - a provider read must be followed by `.execute`.
 /// Limits: it reads text, not resolved types, so a pool reached under a name
 /// it never sees (a getter in another file, a dynamic call, a
-/// `noSuchMethod` trick) would pass. It keeps honest code honest; review
-/// still covers deliberate evasion.
+/// `noSuchMethod` trick) would pass. Comment stripping is textual too, so
+/// `//` inside a string literal also strips the rest of the line. It keeps
+/// honest code honest; review still covers deliberate evasion.
 List<String> poolAllowlistHits(String path, String source) {
   final src = source
       .replaceAll(RegExp(r'/\*[\s\S]*?\*/'), ' ')
@@ -392,12 +507,13 @@ List<String> poolAllowlistHits(String path, String source) {
 
 /// Calls to `sealHandoff(` in [source] whose argument list names `oldEph:`
 /// or `iv:`, the two parameters kept for tests. The declaration in
-/// handoff_envelope.dart (`Future<String> sealHandoff({`) is not a call.
+/// handoff_envelope.dart (`Future<SealedHandoff> sealHandoff({`) is not a
+/// call.
 List<String> sealOverrideHits(String path, String source) {
   final hits = <String>[];
   for (final m in RegExp(r'\bsealHandoff\s*\(').allMatches(source)) {
     final before = source.substring(0, m.start);
-    if (RegExp(r'Future<String>\s*$').hasMatch(before)) {
+    if (RegExp(r'Future<SealedHandoff>\s*$').hasMatch(before)) {
       continue;
     }
     var depth = 1;

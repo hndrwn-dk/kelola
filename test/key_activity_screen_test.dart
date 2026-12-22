@@ -7,6 +7,8 @@ import 'package:kelola/data/db/host_repository.dart';
 import 'package:kelola/data/handoff/handoff_event_log.dart';
 import 'package:kelola/design/kelola_theme.dart';
 import 'package:kelola/domain/entitlement/entitlement.dart';
+import 'package:kelola/domain/handoff/handoff_results.dart';
+import 'package:kelola/presentation/handoff/old_phone_handoff.dart';
 import 'package:kelola/presentation/handoff/key_activity_screen.dart';
 import 'package:kelola/presentation/handoff_routes.dart';
 import 'package:kelola/presentation/screens/settings_screen.dart';
@@ -106,6 +108,26 @@ void main() {
     });
   });
 
+  test('key activity words cover every stored value', () {
+    expect(keyActivityRoleWords('old'), 'Old phone');
+    expect(keyActivityRoleWords('new'), 'New phone');
+    expect(keyActivityActionWords('rollout'), 'Add key');
+    expect(keyActivityActionWords('bundle'), 'Send file');
+    for (final r in [
+      ...RolloutResult.values.map((v) => v.name),
+      ...OldPhoneEventResult.values.map((v) => v.name),
+    ]) {
+      final words = keyActivityResultWords(r);
+      expect(words, isNot(r), reason: r);
+      expect(words, isNotEmpty, reason: r);
+    }
+    expect(keyActivityResultWords('codeMismatch'), 'Codes did not match');
+    expect(keyActivityResultWords('dismissed'), 'Not sent');
+    // A value from a newer build shows as stored rather than vanishing.
+    expect(keyActivityResultWords('someFutureValue'), 'someFutureValue');
+    expect(keyActivityActionWords('someFutureAction'), 'someFutureAction');
+  });
+
   group('KeyActivityScreen', () {
     testWidgets('empty state is plain copy', (tester) async {
       await pump(tester, const KeyActivityScreen());
@@ -152,6 +174,13 @@ void main() {
       expect(find.textContaining('Permission denied'), findsOneWidget);
       expect(find.textContaining('SHA256:abcFirst'), findsOneWidget);
       expect(find.text('No key activity yet.'), findsNothing);
+      // Words, not stored enum names.
+      expect(find.text('Old phone · Add key · Key added'), findsOneWidget);
+      expect(find.text('Old phone · Send file · Sent'), findsOneWidget);
+      expect(find.text('Old phone · Add key · Failed'), findsOneWidget);
+      expect(find.textContaining('rollout'), findsNothing);
+      expect(find.textContaining('bundle'), findsNothing);
+      expect(find.textContaining('shared'), findsNothing);
       // Read-only: nothing to delete or tap.
       expect(find.byIcon(Icons.delete), findsNothing);
       expect(find.byIcon(Icons.delete_outline), findsNothing);

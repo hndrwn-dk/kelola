@@ -310,8 +310,10 @@ WHERE id = 1
         }
       }
       if (from < 29) {
-        // Old test fixtures upgrade from files that never had a hosts table;
-        // a real install always does, and the guards are no-ops there.
+        // A real v28 database has a hosts table without trusted_key_fp, so
+        // it takes the add path below. The table and column guards exist
+        // only for older test fixtures that upgrade from files with no hosts
+        // table at all.
         final hostTables = await customSelect(
           "SELECT name FROM sqlite_master WHERE type='table' AND name='hosts'",
         ).get();
