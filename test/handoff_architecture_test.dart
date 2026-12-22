@@ -124,15 +124,38 @@ void main() {
       ...dartFiles('data/vault'),
     ];
     expect(files, isNotEmpty);
+    // SshSessionPool is the one sanctioned way to a host (it signs through
+    // the hardware identity internally), so the walk stops there; the test
+    // below limits what handoff may call on it.
+    const gateway = 'lib/data/ssh/session_pool.dart';
     final hits = <String>[];
     for (final f in files) {
       final path = rel(f.path);
-      final closure = importClosure(path, stopAt: forbidden);
+      final closure = importClosure(path, stopAt: {...forbidden, gateway});
       for (final c in closure.intersection(forbidden)) {
         hits.add('$path -> $c');
       }
     }
     expect(hits, isEmpty, reason: hits.join('\n'));
+  });
+
+  test('handoff reaches hosts only through SshSessionPool.execute', () {
+    final other = RegExp(
+      r'\.(openSession|createAndAuthenticateClient|openPty|'
+      r'acquireTunnelClient|appendAuthorizedKeysLine|runPasswordBootstrap|'
+      r'openPasswordBootstrap|startJournalFollow|connectSocket)\(',
+    );
+    final hits = <String>[];
+    for (final f in allLibFiles()
+        .where((f) => RegExp(r'^lib/[^/]+/handoff/').hasMatch(rel(f.path)))) {
+      final src = f.readAsStringSync();
+      for (final m in other.allMatches(src)) {
+        hits.add('${rel(f.path)}: ${m[0]}');
+      }
+    }
+    expect(hits, isEmpty, reason: hits.join('\n'));
+    final runner = File(p.join(lib, 'data', 'handoff', 'rollout_runner.dart'));
+    expect(runner.readAsStringSync(), contains('_pool.execute('));
   });
 
   test('handoff presentation calls no signing', () {
