@@ -5,6 +5,10 @@ import 'package:kelola/design/kelola_theme.dart';
 import 'package:kelola/domain/deep_link.dart';
 import 'package:kelola/presentation/kelola_link_open.dart';
 import 'package:kelola/presentation/app_lock_gate.dart';
+import 'package:kelola/presentation/handoff/key_activity_screen.dart';
+import 'package:kelola/presentation/handoff/new_phone_qr_screen.dart';
+import 'package:kelola/presentation/handoff/old_phone_scan_screen.dart';
+import 'package:kelola/presentation/handoff_routes.dart';
 import 'package:kelola/presentation/screens/boot_gate.dart';
 import 'package:kelola/presentation/theme/kelola_theme.dart' as legacy;
 import 'package:kelola/providers.dart';
@@ -100,6 +104,11 @@ class _KelolaAppState extends State<KelolaApp> {
         darkTheme: theme,
         themeMode: ThemeMode.dark,
         home: widget.home ?? const BootGate(),
+        routes: {
+          newPhoneHandoffRoute: (_) => const NewPhoneQrScreen(),
+          oldPhoneHandoffRoute: (_) => const OldPhoneScanScreen(),
+          keyActivityRoute: (_) => const KeyActivityScreen(),
+        },
         builder: (context, child) {
           return AppLockGate(
             onUnlockedLink: _openUnlockedLink,

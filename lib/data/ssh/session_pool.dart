@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/foundation.dart' show debugPrint, listEquals;
 import 'package:kelola/data/db/host_repository.dart';
 import 'package:kelola/data/keystore/hardware_signer.dart';
 import 'package:kelola/data/ssh/hardware_agent.dart';
 import 'package:kelola/data/ssh/hardware_identity.dart';
 import 'package:kelola/data/ssh/host_key_policy.dart';
 import 'package:kelola/data/ssh/kelola_algorithms.dart';
+import 'package:kelola/data/ssh/openssh_ecdsa.dart';
 import 'package:kelola/data/ssh/ssh_error_text.dart';
 import 'package:kelola/domain/audit/audit_view.dart';
 import 'package:kelola/domain/audit/probe_audit_policy.dart';
@@ -885,7 +887,7 @@ class SshSessionPool {
           );
 
     try {
-      return await createAndAuthenticateClient(
+      final client = await createAndAuthenticateClient(
         socket: socket,
         username: host.username,
         identities: identities,
@@ -900,6 +902,10 @@ class SshSessionPool {
                 ),
               ),
       );
+      if (!usePassword) {
+        await _noteTrustedKey(host);
+      }
+      return client;
     } catch (e) {
       // Mirror execute: changed pins must surface HostKeyMismatchException so
       // enrollment mismatch UI runs (not TOFU for an unknown key).
@@ -1040,6 +1046,46 @@ class SshSessionPool {
       facts: facts,
       onUnknownHostKey: onUnknownHostKey,
     );
+  }
+
+  /// Host id → the device key fingerprint last written as its
+  /// `trustedKeyFp`, so repeat logins skip the database.
+  final Map<String, String> _trustedKeyWritten = {};
+  Uint8List? _fpBlob;
+  String? _fp;
+
+  /// This phone's key fingerprint, computed once per key.
+  String _deviceKeyFp() {
+    final blob = _publicBlob();
+    final cachedBlob = _fpBlob;
+    final cachedFp = _fp;
+    if (cachedFp != null &&
+        cachedBlob != null &&
+        listEquals(cachedBlob, blob)) {
+      return cachedFp;
+    }
+    final fp = OpensshEcdsaP256.fingerprintSha256(blob);
+    _fpBlob = Uint8List.fromList(blob);
+    _fp = fp;
+    return fp;
+  }
+
+  /// Records that [host] just accepted this phone's key (M60.2). Called only
+  /// after a successful key login, never for a password bootstrap. A database
+  /// error is logged by type and swallowed: it must not break the login.
+  Future<void> _noteTrustedKey(Host host) async {
+    try {
+      final fp = _deviceKeyFp();
+      if (_trustedKeyWritten[host.id] == fp) {
+        return;
+      }
+      if (host.trustedKeyFp != fp) {
+        await _repository.setTrustedKeyFp(host.id, fp);
+      }
+      _trustedKeyWritten[host.id] = fp;
+    } catch (e) {
+      debugPrint('trustedKeyFp write failed: ${e.runtimeType}');
+    }
   }
 
   HardwareSshIdentity _identityFor(Host host) {

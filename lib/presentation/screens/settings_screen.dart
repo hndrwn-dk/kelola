@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kelola/app_version.dart';
@@ -10,6 +11,7 @@ import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/support/support_links.dart';
 import 'package:kelola/domain/vault/vault.dart';
 import 'package:kelola/presentation/host_env/env_bindings_sheet.dart';
+import 'package:kelola/presentation/handoff_routes.dart';
 import 'package:kelola/presentation/pro_locked_sheet.dart';
 import 'package:kelola/presentation/screens/help_screen.dart';
 import 'package:kelola/presentation/vault/vault_backup_sheets.dart';
@@ -898,6 +900,39 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 8),
+          if (defaultTargetPlatform == TargetPlatform.android) ...[
+            HostGroupTray(
+              label: 'Security',
+              child: Column(
+                children: [
+                  ServiceRow(
+                    risk: RiskLevel.read,
+                    name: 'Move to a new phone',
+                    meta: 'add this phone\'s hosts to a new one',
+                    onTap: () =>
+                        Navigator.of(context).pushNamed(oldPhoneHandoffRoute),
+                  ),
+                  const SizedBox(height: 8),
+                  ServiceRow(
+                    risk: RiskLevel.read,
+                    name: 'Set up from my old phone',
+                    meta: 'show a code to scan',
+                    onTap: () =>
+                        Navigator.of(context).pushNamed(newPhoneHandoffRoute),
+                  ),
+                  const SizedBox(height: 8),
+                  ServiceRow(
+                    risk: RiskLevel.read,
+                    name: 'Key activity',
+                    meta: 'handoff history on this phone',
+                    onTap: () =>
+                        Navigator.of(context).pushNamed(keyActivityRoute),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           HostGroupTray(
             label: 'Support',
             child: Column(

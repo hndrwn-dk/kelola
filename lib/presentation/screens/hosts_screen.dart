@@ -574,6 +574,10 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
     );
     final keyMissing =
         ref.watch(orphanedKeysProvider).valueOrNull?[host.keyAlias];
+    // A missing key already says more; only one key badge per row.
+    final trustsAnotherKey = keyMissing == null &&
+        (ref.watch(hostsTrustingAnotherKeyProvider).valueOrNull ?? const {})
+            .contains(host.id);
     return Dismissible(
       key: ValueKey(host.id),
       direction: DismissDirection.horizontal,
@@ -653,6 +657,20 @@ class _HostsScreenState extends ConsumerState<HostsScreen> {
                   ref,
                   host: host,
                   reason: keyMissing,
+                ),
+              ),
+            ),
+          if (trustsAnotherKey)
+            Align(
+              alignment: Alignment.centerRight,
+              child: ModePill(
+                key: Key('trusts-another-key-${host.id}'),
+                label: trustsAnotherKeyBadgeLabel,
+                active: false,
+                onTap: () => showTrustsAnotherKeySheet(
+                  context,
+                  ref,
+                  host: host,
                 ),
               ),
             ),

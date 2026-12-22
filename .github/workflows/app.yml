@@ -171,6 +171,12 @@ jobs:
           PY
           exit "$code"
 
+      # test/handoff_scripts_shell_test.dart runs the handoff scripts under
+      # both shells and skips a shell that is missing, so install them here.
+      # The busybox package puts `busybox` on PATH; the test runs `busybox sh`.
+      - name: Install dash and busybox (handoff shell tests)
+        run: sudo apt-get install -y dash busybox && dash -c 'echo dash ok' && busybox sh -c 'echo busybox ok'
+
       - name: Test
         shell: bash
         run: |

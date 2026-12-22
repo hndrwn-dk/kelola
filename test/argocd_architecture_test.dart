@@ -119,7 +119,7 @@ void main() {
     }
     expect(
       _read('lib/data/db/database.dart'),
-      contains('int get schemaVersion => 28;'),
+      contains('int get schemaVersion => 29;'),
     );
   });
 

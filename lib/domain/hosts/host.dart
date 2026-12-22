@@ -23,6 +23,7 @@ class Host {
     this.sudoNeedsPassword = false,
     this.agentForward = false,
     this.sshCertificate,
+    this.trustedKeyFp,
     this.tags = const [],
   });
 
@@ -47,6 +48,9 @@ class Host {
   final bool sudoNeedsPassword;
   final bool agentForward;
   final String? sshCertificate;
+
+  /// Fingerprint of the device key this host last accepted; null is unknown.
+  final String? trustedKeyFp;
   final List<String> tags;
 
   /// Last dashboard snapshot older than this is labelled stale, never current.
@@ -121,6 +125,7 @@ class Host {
       sudoNeedsPassword: sudoNeedsPassword,
       agentForward: agentForward,
       sshCertificate: sshCertificate,
+      trustedKeyFp: trustedKeyFp,
       tags: tags,
     );
   }

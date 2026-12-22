@@ -81,5 +81,9 @@
 		</array>
 		<key>UIStatusBarHidden</key>
 		<false/>
+		<key>NSCameraUsageDescription</key>
+		<string>Kelola uses the camera to scan the setup code shown on your new phone.</string>
+		<key>NSPhotoLibraryUsageDescription</key>
+		<string>Kelola does not read your photos. The QR scanner it uses includes a photo picker that Kelola never opens.</string>
 	</dict>
 </plist>

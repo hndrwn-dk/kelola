@@ -26,6 +26,7 @@ part 'database.g.dart';
     VaultTombstones,
     EnvVars,
     PackageListCache,
+    HandoffEvents,
   ],
 )
 class KelolaDatabase extends _$KelolaDatabase {
@@ -36,7 +37,7 @@ class KelolaDatabase extends _$KelolaDatabase {
   KelolaDatabase.connect(super.e);
 
   @override
-  int get schemaVersion => 28;
+  int get schemaVersion => 29;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -307,6 +308,27 @@ WHERE id = 1
             await m.addColumn(appSettings, appSettings.allowScreenshots);
           }
         }
+      }
+      if (from < 29) {
+        // A real v28 database has a hosts table without trusted_key_fp, so
+        // it takes the add path below. The table and column guards exist
+        // only for older test fixtures that upgrade from files with no hosts
+        // table at all.
+        final hostTables = await customSelect(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='hosts'",
+        ).get();
+        if (hostTables.isNotEmpty) {
+          final cols = await customSelect('PRAGMA table_info(hosts)').get();
+          final names = cols.map((r) => r.read<String>('name')).toSet();
+          if (!names.contains('trusted_key_fp')) {
+            await m.addColumn(hosts, hosts.trustedKeyFp);
+          }
+        }
+        final eventTables = await customSelect(
+          "SELECT name FROM sqlite_master WHERE type='table' "
+          "AND name='handoff_events'",
+        ).get();
+        if (eventTables.isEmpty) await m.createTable(handoffEvents);
       }
     },
   );
