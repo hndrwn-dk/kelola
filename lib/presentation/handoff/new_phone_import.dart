@@ -1,0 +1,338 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:kelola/data/db/host_repository.dart';
+import 'package:kelola/data/handoff/handoff_event_log.dart';
+import 'package:kelola/data/handoff/handoff_session_store.dart';
+import 'package:kelola/data/handoff/incoming_handoff_file.dart';
+import 'package:kelola/data/handoff/verify_runner.dart';
+import 'package:kelola/data/ssh/host_key_policy.dart';
+import 'package:kelola/data/vault/vault_store.dart';
+import 'package:kelola/domain/handoff/handoff_bundle.dart';
+import 'package:kelola/domain/handoff/handoff_envelope.dart';
+import 'package:kelola/domain/handoff/handoff_import.dart';
+import 'package:kelola/domain/handoff/handoff_results.dart';
+import 'package:kelola/domain/hosts/host.dart';
+import 'package:kelola/domain/vault/vault.dart';
+import 'package:kelola/domain/vault/vault_backup.dart';
+
+/// M60.2 new phone (§3.9, §3.10): one received handoff file, from opening it
+/// to checking each host. The file-code gate lives here, not only in the UI:
+/// nothing is written before [confirmCodesMatch] with the file's own code.
+
+/// Spec copy for a file this session cannot open (wrong, used up or expired
+/// session, another phone's key, or a changed file).
+const String kHandoffNotForSessionCopy =
+    "This file wasn't made for this setup session";
+
+/// Why a received file was not opened.
+enum HandoffOpenError {
+  notForSession,
+
+  /// A passphrase backup (it opens from Settings, Open backup file).
+  backup,
+  damaged,
+  newerVersion,
+  tooLarge,
+  unreadable,
+  notKelola,
+}
+
+String handoffOpenErrorCopy(HandoffOpenError e) {
+  return switch (e) {
+    HandoffOpenError.notForSession => kHandoffNotForSessionCopy,
+    HandoffOpenError.backup =>
+      'This is a Kelola backup, not a file from your old phone. Open it '
+          'from Settings with Open backup file.',
+    HandoffOpenError.damaged =>
+      'This file is damaged. Send it again from your old phone.',
+    HandoffOpenError.newerVersion =>
+      'This file comes from a newer Kelola. Update Kelola on this phone.',
+    HandoffOpenError.tooLarge =>
+      'This file is too large to be from your old phone.',
+    HandoffOpenError.unreadable =>
+      'Kelola could not read this file. Try Import file on the setup screen.',
+    HandoffOpenError.notKelola =>
+      'Kelola only opens .kelola files from your old phone.',
+  };
+}
+
+/// Session-level `handoff_events` results the new phone writes (action
+/// `bundle`, hostId null). Stored by name: never rename a value.
+enum NewPhoneEventResult {
+  /// The user said the file codes on the two phones differ.
+  codeMismatch,
+
+  /// The file was imported.
+  imported,
+}
+
+/// [NewPhoneImport.importNow] before the user confirmed the file code.
+class HandoffCodesNotConfirmed implements Exception {
+  const HandoffCodesNotConfirmed();
+
+  @override
+  String toString() => 'HandoffCodesNotConfirmed';
+}
+
+/// One received file. Single use: a new file makes a new controller.
+class NewPhoneImport {
+  NewPhoneImport({
+    required HandoffSessionStore sessions,
+    required VaultStore vault,
+    required HostRepository hosts,
+    required HandoffEventLog log,
+    required DateTime Function() now,
+  }) : _sessions = sessions,
+       _vault = vault,
+       _hosts = hosts,
+       _log = log,
+       _now = now;
+
+  final HandoffSessionStore _sessions;
+  final VaultStore _vault;
+  final HostRepository _hosts;
+  final HandoffEventLog _log;
+  final DateTime Function() _now;
+
+  HandoffSession? _session;
+  OpenedHandoff? _opened;
+  HandoffBundleInfo? _info;
+  String? _fileCode;
+  bool _codesMatched = false;
+  bool _imported = false;
+  List<HandoffImportedHost> _importedHosts = const [];
+  final Map<String, VerifyResult> _verify = {};
+
+  /// The file is open (decrypted) and not yet imported or discarded.
+  bool get isOpen => _opened != null;
+  bool get codesMatched => _codesMatched;
+  bool get imported => _imported;
+
+  /// What the old phone showed after sealing, from the file's header bytes.
+  String? get fileCode => _fileCode;
+  HandoffHeaderInfo? get header => _opened?.header;
+
+  /// The old phone's key, label and rollout results. Kept after the import
+  /// (no secrets: the old key is a public key) for verify and revoke.
+  HandoffBundleInfo? get info => _info;
+
+  /// This phone's label in the session that opened the file.
+  String? get sessionLabel => _session?.label;
+  List<HandoffImportedHost> get importedHosts => _importedHosts;
+
+  /// Host id → the last verify result in this session.
+  Map<String, VerifyResult> get verifyResults => Map.unmodifiable(_verify);
+
+  /// Hosts where a real login with this phone's key worked in this session.
+  /// Seam for revoke (Task 11): nothing else counts as verified.
+  Set<String> get verifiedHostIds => {
+    for (final e in _verify.entries)
+      if (e.value == VerifyResult.verified) e.key,
+  };
+
+  bool isVerified(String hostId) => _verify[hostId] == VerifyResult.verified;
+
+  /// Opens [file] with the live setup session. Returns null when it opened
+  /// (the plaintext is then held for the code compare), or why not.
+  /// [ownKeyFp] is this phone's device key fingerprint; the file must be
+  /// sealed to it.
+  Future<HandoffOpenError?> open(
+    IncomingHandoffFile file, {
+    required String? ownKeyFp,
+  }) async {
+    discard();
+    final problem = file.problem;
+    if (problem != null) {
+      return switch (problem) {
+        IncomingFileProblem.tooLarge => HandoffOpenError.tooLarge,
+        IncomingFileProblem.unreadable => HandoffOpenError.unreadable,
+        IncomingFileProblem.notKelola => HandoffOpenError.notKelola,
+      };
+    }
+    final bytes = file.bytes!;
+    if (bytes.length > kHandoffMaxFileBytes) {
+      return HandoffOpenError.tooLarge;
+    }
+    final String raw;
+    try {
+      raw = utf8.decode(bytes);
+    } on FormatException {
+      return HandoffOpenError.notForSession;
+    }
+    if (_looksLikeBackup(raw)) {
+      return HandoffOpenError.backup;
+    }
+    final session = await _sessions.current();
+    if (session == null || ownKeyFp == null) {
+      return HandoffOpenError.notForSession;
+    }
+    final OpenedHandoff opened;
+    final HandoffBundleInfo info;
+    try {
+      opened = await openHandoff(raw, newEph: session.eph, n: session.n);
+      if (opened.header.toKeyFp != ownKeyFp) {
+        return HandoffOpenError.notForSession;
+      }
+      info = parseHandoffInfo(opened.plain);
+    } on HandoffFileNotForSession {
+      return HandoffOpenError.notForSession;
+    } on HandoffFileDamaged {
+      return HandoffOpenError.damaged;
+    } on VaultVersionUnsupported {
+      return HandoffOpenError.newerVersion;
+    }
+    _session = session;
+    _opened = opened;
+    _info = info;
+    _fileCode = opened.fileCode;
+    return null;
+  }
+
+  /// The user tapped Codes match on the screen that showed [code]. Any other
+  /// code is refused, so a stale screen cannot confirm another file.
+  void confirmCodesMatch(String code) {
+    if (_opened == null || _fileCode == null) {
+      throw StateError('No open file to confirm');
+    }
+    if (code != _fileCode) {
+      throw StateError('The confirmed code is not this file\'s code');
+    }
+    _codesMatched = true;
+  }
+
+  /// The user tapped They don't match: logs it, then drops the plaintext.
+  Future<void> rejectCodes() async {
+    final info = _info;
+    final header = _opened?.header;
+    discard();
+    _info = null;
+    if (header == null) {
+      return;
+    }
+    try {
+      await _log.record(
+        role: 'new',
+        peerLabel: info?.oldLabel ?? header.fromLabel,
+        peerKeyFp: info?.oldKeyFp ?? '',
+        action: 'bundle',
+        result: NewPhoneEventResult.codeMismatch.name,
+      );
+    } catch (e) {
+      debugPrint('handoff event log write failed: ${e.runtimeType}');
+    }
+  }
+
+  /// What importing would do now (merge only, added hosts bound to this
+  /// phone's key alias).
+  Future<VaultImportPlan> preview() async {
+    final opened = _opened;
+    if (opened == null) {
+      throw StateError('No open file');
+    }
+    return _plan(opened);
+  }
+
+  Future<VaultImportPlan> _plan(OpenedHandoff opened) async {
+    final plan = planVaultImport(
+      local: await _vault.localRecords(),
+      incoming: opened.plain.records,
+      mode: VaultImportMode.merge,
+      now: _now(),
+    );
+    return withHandoffKeyAlias(plan, HostRepository.defaultKeyAlias);
+  }
+
+  /// Merges the file into this phone and uses up the session, so the file
+  /// cannot be imported again. Throws [HandoffCodesNotConfirmed] before
+  /// Codes match and [StateError] without an open file.
+  Future<List<HandoffImportedHost>> importNow() async {
+    final opened = _opened;
+    final session = _session;
+    final info = _info;
+    if (opened == null || session == null || info == null || _imported) {
+      throw StateError('No open file to import');
+    }
+    if (!_codesMatched) {
+      throw const HandoffCodesNotConfirmed();
+    }
+    final plan = await _plan(opened);
+    await _vault.applyPlan(plan);
+    _imported = true;
+    await _sessions.clearIf(session.n);
+    final incoming = opened.plain.records;
+    _opened = null;
+    _importedHosts = handoffImportedHosts(
+      incoming: incoming,
+      rollout: info.rollout,
+      local: await _hosts.list(),
+    );
+    try {
+      await _log.record(
+        role: 'new',
+        peerLabel: info.oldLabel,
+        peerKeyFp: info.oldKeyFp,
+        action: 'bundle',
+        result: NewPhoneEventResult.imported.name,
+      );
+    } catch (e) {
+      debugPrint('handoff event log write failed: ${e.runtimeType}');
+    }
+    return _importedHosts;
+  }
+
+  /// Checks [hosts] with a real key login. Only after the import.
+  Stream<VerifyProgress> verify(
+    VerifyRunner runner,
+    List<Host> hosts, {
+    UnknownHostKeyHandler? onUnknownHostKey,
+  }) {
+    final info = _info;
+    if (!_imported || info == null) {
+      throw StateError('Import before checking hosts');
+    }
+    for (final h in hosts) {
+      _verify.remove(h.id);
+    }
+    return runner
+        .check(
+          hosts: hosts,
+          peerLabel: info.oldLabel,
+          peerKeyFp: info.oldKeyFp,
+          onUnknownHostKey: onUnknownHostKey,
+        )
+        .map((p) {
+          final result = p.result;
+          if (p.state == VerifyState.done && result != null) {
+            _verify[p.hostId] = result;
+          }
+          return p;
+        });
+  }
+
+  /// Drops the opened plaintext and the code confirmation.
+  void discard() {
+    _opened = null;
+    _fileCode = null;
+    _codesMatched = false;
+    if (!_imported) {
+      _session = null;
+    }
+  }
+}
+
+/// A passphrase backup is a JSON object with the vault header fields and no
+/// envelope `format`.
+bool _looksLikeBackup(String raw) {
+  if (raw.length > kHandoffMaxFileBytes) {
+    return false;
+  }
+  try {
+    final m = jsonDecode(raw);
+    return m is Map &&
+        m['format'] == null &&
+        (m.containsKey('vaultSchemaVersion') || m.containsKey('kdf'));
+  } on FormatException {
+    return false;
+  }
+}

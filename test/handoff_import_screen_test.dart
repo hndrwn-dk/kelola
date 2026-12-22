@@ -1,0 +1,397 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kelola/app.dart';
+import 'package:kelola/data/device/device_label.dart';
+import 'package:kelola/data/handoff/handoff_event_log.dart';
+import 'package:kelola/data/handoff/handoff_session_store.dart';
+import 'package:kelola/data/handoff/incoming_handoff_file.dart';
+import 'package:kelola/data/handoff/verify_runner.dart';
+import 'package:kelola/data/secrets/secret_store.dart';
+import 'package:kelola/domain/handoff/handoff_results.dart';
+import 'package:kelola/domain/vault/vault.dart';
+import 'package:kelola/presentation/handoff/handoff_controller.dart';
+import 'package:kelola/presentation/handoff/handoff_import_screen.dart';
+import 'package:kelola/presentation/handoff/new_phone_qr_screen.dart';
+import 'package:kelola/providers.dart';
+
+import 'support/fakes.dart';
+import 'support/handoff_receive_fixtures.dart';
+
+/// Row pills render their text in capitals.
+Finder _pill(String text) => find.text(text.toUpperCase());
+
+class _FakeLabel extends DeviceLabelSource {
+  const _FakeLabel();
+
+  @override
+  Future<String> load() async => 'Pixel 9';
+}
+
+class _FakePicker implements HandoffFilePicker {
+  _FakePicker(this.file);
+
+  final IncomingHandoffFile? file;
+  int calls = 0;
+
+  @override
+  Future<IncomingHandoffFile?> pick() async {
+    calls++;
+    return file;
+  }
+}
+
+void main() {
+  late NewPhoneStores phone;
+  late MemorySecretStore secrets;
+  late DateTime now;
+  late HandoffSessionStore sessions;
+  late FakeVerifyPool pool;
+  late List<String> clipboard;
+  const incoming = MethodChannel(kIncomingFileChannelName);
+
+  setUp(() {
+    phone = NewPhoneStores();
+    secrets = MemorySecretStore();
+    now = DateTime.utc(2026, 12, 22, 9);
+    sessions = HandoffSessionStore(secrets, now: () => now);
+    pool = FakeVerifyPool(phone.hosts, (_) async => VerifyResult.verified);
+    clipboard = [];
+  });
+
+  tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(incoming, null);
+    await phone.db.close();
+  });
+
+  Future<void> pumpApp(
+    WidgetTester tester, {
+    Widget home = const SizedBox.shrink(),
+    HandoffFilePicker? picker,
+    bool saveKey = true,
+  }) async {
+    tester.view.physicalSize = const Size(1080, 2640);
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
+    if (saveKey) {
+      await tester.runAsync(
+        () => phone.hosts.saveDeviceKey(
+          blobB64: base64Encode(newPhoneBlob),
+          backend: 'tee',
+        ),
+      );
+    }
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(phone.db),
+          vaultStoreProvider.overrideWithValue(phone.vault),
+          handoffSessionStoreProvider.overrideWithValue(sessions),
+          handoffClockProvider.overrideWithValue(() => now),
+          deviceLabelSourceProvider.overrideWithValue(const _FakeLabel()),
+          enrollmentProvider.overrideWith(ReadyEnrollment.new),
+          handoffVerifyRunnerProvider.overrideWithValue(
+            () => VerifyRunner(pool: pool, log: HandoffEventLog(phone.db)),
+          ),
+          if (picker != null)
+            handoffFilePickerProvider.overrideWithValue(picker),
+        ],
+        child: KelolaApp(home: home),
+      ),
+    );
+  }
+
+  /// Lets real async work (crypto, database) finish, then pumps frames.
+  Future<void> settle(WidgetTester tester, [int rounds = 8]) async {
+    for (var i = 0; i < rounds; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+    }
+  }
+
+  Future<Uint8List> sealed(
+    WidgetTester tester, {
+    List<VaultRecord>? records,
+    Map<String, RolloutResult> rollout = const {},
+  }) async {
+    return (await tester.runAsync(() async {
+      final s = await sessions.start('Pixel 9');
+      return sealForSession(
+        s,
+        records:
+            records ??
+            [hostRecord('web'), hostRecord('db', address: '10.0.0.2')],
+        rollout: rollout,
+      );
+    }))!;
+  }
+
+  Future<void> openScreen(WidgetTester tester, IncomingHandoffFile file) async {
+    final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(nav.push(HandoffImportScreen.route(file)));
+    await settle(tester);
+  }
+
+  Future<String> fileCodeOnScreen(WidgetTester tester) async {
+    final code = find.textContaining(RegExp(r'^[A-Z2-7]{4}(-[A-Z2-7]{4}){3}$'));
+    expect(code, findsOneWidget);
+    return (tester.widget<Text>(code)).data!;
+  }
+
+  group('intent filter → receive screen', () {
+    testWidgets('a launch file from the intent channel opens the screen', (
+      tester,
+    ) async {
+      final bytes = await sealed(tester);
+      final calls = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(incoming, (call) async {
+            calls.add(call.method);
+            return call.method == 'ready' ? {'bytes': bytes} : null;
+          });
+      await pumpApp(tester);
+      await settle(tester, 12);
+      expect(calls, ['ready']);
+      expect(find.byType(HandoffImportScreen), findsOneWidget);
+      expect(
+        find.text('Check this matches the file code on your old phone.'),
+        findsOneWidget,
+      );
+      // Never auto-imported.
+      expect((await tester.runAsync(phone.hosts.list))!, isEmpty);
+    });
+
+    testWidgets('a file shared while the app runs opens the screen', (
+      tester,
+    ) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(incoming, (call) async => null);
+      await pumpApp(tester);
+      await settle(tester);
+      expect(find.byType(HandoffImportScreen), findsNothing);
+      final bytes = await sealed(tester);
+      await tester.runAsync(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+              kIncomingFileChannelName,
+              const StandardMethodCodec().encodeMethodCall(
+                MethodCall('received', {'bytes': bytes}),
+              ),
+              (_) {},
+            ),
+      );
+      await settle(tester, 12);
+      expect(find.byType(HandoffImportScreen), findsOneWidget);
+      expect(find.text("They don't match"), findsOneWidget);
+    });
+
+    testWidgets('an oversized intent file is refused with plain copy', (
+      tester,
+    ) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(incoming, (call) async {
+            return call.method == 'ready' ? {'problem': 'tooLarge'} : null;
+          });
+      await pumpApp(tester);
+      await settle(tester);
+      expect(
+        find.text('This file is too large to be from your old phone.'),
+        findsOneWidget,
+      );
+      expect(find.text('Codes match'), findsNothing);
+    });
+  });
+
+  testWidgets('a file for another session shows the spec copy and offers a '
+      'new setup', (tester) async {
+    final bytes = await sealed(tester);
+    await tester.runAsync(() => sessions.start('Pixel 9'));
+    await pumpApp(tester);
+    await openScreen(tester, IncomingHandoffFile.fromBytes(bytes));
+    expect(
+      find.text("This file wasn't made for this setup session"),
+      findsOneWidget,
+    );
+    expect(find.text('Start a new setup'), findsOneWidget);
+    expect(find.text('Codes match'), findsNothing);
+    expect(find.text('Import'), findsNothing);
+  });
+
+  testWidgets('file-code gate: no Import until Codes match', (tester) async {
+    final bytes = await sealed(tester);
+    await pumpApp(tester);
+    await openScreen(tester, IncomingHandoffFile.fromBytes(bytes));
+    final code = await fileCodeOnScreen(tester);
+    final codeText = tester.widget<Text>(find.text(code));
+    expect(codeText.style?.fontFamily, 'IBMPlexMono');
+    expect(codeText.style!.fontSize!, greaterThanOrEqualTo(24));
+    expect(find.text('Import'), findsNothing);
+    expect(find.text('Codes match'), findsOneWidget);
+    expect(find.text("They don't match"), findsOneWidget);
+
+    await tester.tap(find.text('Codes match'));
+    await settle(tester);
+    expect(find.text('Import'), findsOneWidget);
+    expect(find.textContaining('Pixel 7a'), findsWidgets);
+    expect(find.text(oldPhoneFp), findsOneWidget);
+    expect((await tester.runAsync(phone.hosts.list))!, isEmpty);
+  });
+
+  testWidgets("They don't match discards the file and logs it", (tester) async {
+    final bytes = await sealed(tester);
+    await pumpApp(tester);
+    await openScreen(tester, IncomingHandoffFile.fromBytes(bytes));
+    await tester.tap(find.text("They don't match"));
+    await settle(tester);
+    expect(find.text('Nothing was imported'), findsOneWidget);
+    expect(find.text('Codes match'), findsNothing);
+    expect(find.text('Import'), findsNothing);
+    final rows = (await tester.runAsync(phone.log.list))!;
+    expect(rows.single.result, 'codeMismatch');
+    expect((await tester.runAsync(phone.hosts.list))!, isEmpty);
+    // The session is kept, so the old phone can send a fresh file.
+    expect(await tester.runAsync(sessions.current), isNotNull);
+  });
+
+  testWidgets('import merges, clears the session, and labels verified only '
+      'after a real login', (tester) async {
+    final gates = <String, Completer<VerifyResult>>{};
+    pool.behaviour = (h) {
+      final c = Completer<VerifyResult>();
+      gates[h.id] = c;
+      return c.future;
+    };
+    final bytes = await sealed(
+      tester,
+      records: [
+        hostRecord('web'),
+        hostRecord('db', address: '10.0.0.2'),
+        hostRecord('ro', address: '10.0.0.3', readOnly: true),
+        hostRecord('man', address: '10.0.0.4'),
+      ],
+      rollout: {
+        'web': RolloutResult.added,
+        'db': RolloutResult.alreadyPresent,
+        'ro': RolloutResult.readOnlyHost,
+        'man': RolloutResult.added,
+      },
+    );
+    await pumpApp(tester);
+    await openScreen(tester, IncomingHandoffFile.fromBytes(bytes));
+    await tester.tap(find.text('Codes match'));
+    await settle(tester);
+    await tester.tap(find.text('Import'));
+    await settle(tester, 12);
+
+    final hosts = (await tester.runAsync(phone.hosts.list))!;
+    expect(hosts.map((h) => h.id).toSet(), {'web', 'db', 'ro', 'man'});
+    expect(await tester.runAsync(sessions.current), isNull);
+
+    // Running, nothing confirmed yet: no "Verified" anywhere.
+    expect(_pill('Verified'), findsNothing);
+    expect(pool.calls.map((c) => c.host.id).toSet(), {'web', 'db', 'man'});
+
+    gates['web']!.complete(VerifyResult.verified);
+    await settle(tester);
+    expect(_pill('Verified'), findsOneWidget);
+
+    gates['man']!.completeError(SSHAuthFailError('denied'));
+    gates['db']!.completeError(const SocketException('No route to host'));
+    await settle(tester);
+    expect(_pill('Verified'), findsOneWidget);
+    // Auth failed, plus the read-only host the old phone could not reach.
+    expect(_pill('Needs manual setup'), findsNWidgets(2));
+    expect(_pill('Unreachable'), findsOneWidget);
+    final keyLine = find.textContaining(
+      RegExp('^${RegExp.escape(newPhoneKeyPart)} kelola:Pixel_9:'),
+    );
+    expect(keyLine, findsWidgets);
+
+    await tester.tap(find.text('Copy key line').first);
+    await tester.pump();
+    expect(clipboard.single, startsWith('$newPhoneKeyPart kelola:Pixel_9:'));
+
+    final verifyRows = (await tester.runAsync(phone.log.list))!
+        .where((r) => r.action == 'verify')
+        .map((r) => '${r.hostId}:${r.result}')
+        .toSet();
+    expect(verifyRows, {'web:verified', 'man:authFailed', 'db:unreachable'});
+  });
+
+  testWidgets('Retry checks an unreachable host again', (tester) async {
+    var tries = 0;
+    pool.behaviour = (h) async {
+      tries++;
+      if (tries == 1) {
+        throw const SocketException('No route to host');
+      }
+      return VerifyResult.verified;
+    };
+    final bytes = await sealed(
+      tester,
+      records: [hostRecord('web')],
+      rollout: {'web': RolloutResult.added},
+    );
+    await pumpApp(tester);
+    await openScreen(tester, IncomingHandoffFile.fromBytes(bytes));
+    await tester.tap(find.text('Codes match'));
+    await settle(tester);
+    await tester.tap(find.text('Import'));
+    await settle(tester, 12);
+    expect(_pill('Unreachable'), findsOneWidget);
+    await tester.tap(find.text('Retry'));
+    await settle(tester);
+    expect(_pill('Verified'), findsOneWidget);
+    expect(pool.calls, hasLength(2));
+  });
+
+  group('QR screen Import file', () {
+    testWidgets('the QR screen has Import file, which opens the picked file', (
+      tester,
+    ) async {
+      // The QR screen reuses a live session, so seal for it up front.
+      final bytes = await sealed(tester, records: [hostRecord('web')]);
+      final picker = _FakePicker(IncomingHandoffFile.fromBytes(bytes));
+      await pumpApp(tester, home: const NewPhoneQrScreen(), picker: picker);
+      await settle(tester);
+      expect(find.text('Import file'), findsOneWidget);
+      await tester.ensureVisible(find.text('Import file'));
+      await tester.tap(find.text('Import file'));
+      await settle(tester, 12);
+      expect(picker.calls, 1);
+      expect(find.byType(HandoffImportScreen), findsOneWidget);
+      expect(find.text('Codes match'), findsOneWidget);
+    });
+
+    testWidgets('a cancelled picker stays on the QR screen', (tester) async {
+      final picker = _FakePicker(null);
+      await pumpApp(tester, home: const NewPhoneQrScreen(), picker: picker);
+      await settle(tester);
+      await tester.ensureVisible(find.text('Import file'));
+      await tester.tap(find.text('Import file'));
+      await settle(tester);
+      expect(picker.calls, 1);
+      expect(find.byType(HandoffImportScreen), findsNothing);
+    });
+  });
+}

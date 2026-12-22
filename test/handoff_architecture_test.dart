@@ -114,11 +114,13 @@ void main() {
     // fleet -> providers.dart -> handoff is a real import path; the fleet
     // test above stops at providers.dart and relies on its wiring regex
     // (`ref.read(handoff…` / `ref.watch(handoff…`). That only holds while
-    // providers.dart imports the two files below and every provider built
+    // providers.dart imports the files below and every provider built
     // from their types is named `handoff…`.
     const allowed = {
       'lib/data/handoff/handoff_event_log.dart',
       'lib/data/handoff/rollout_runner.dart',
+      // Task 10: the new phone's verify runner gets the pool here too.
+      'lib/data/handoff/verify_runner.dart',
     };
     final src = File(p.join(lib, 'providers.dart')).readAsStringSync();
     String typesOf(String path) => File(p.join(root, path)).readAsStringSync();
@@ -183,7 +185,8 @@ void main() {
     expect(hits, isEmpty, reason: hits.join('\n'));
   });
 
-  test('handoff calls nothing on SshSessionPool but execute', () {
+  test('handoff calls nothing on SshSessionPool but execute and '
+      'verifyFreshKeyAuth', () {
     final hits = <String>[];
     for (final f in allLibFiles().where(
       (f) => RegExp(r'^lib/[^/]+/handoff/').hasMatch(rel(f.path)),
@@ -193,6 +196,9 @@ void main() {
     expect(hits, isEmpty, reason: hits.join('\n'));
     final runner = File(p.join(lib, 'data', 'handoff', 'rollout_runner.dart'));
     expect(runner.readAsStringSync(), contains('_pool.execute('));
+    // The new phone's verify (Task 10) is the one verifyFreshKeyAuth caller.
+    final verify = File(p.join(lib, 'data', 'handoff', 'verify_runner.dart'));
+    expect(verify.readAsStringSync(), contains('_pool.verifyFreshKeyAuth('));
   });
 
   test('the pool allowlist check catches other members and aliases', () {
@@ -203,10 +209,15 @@ class R {
   R({required SshSessionPool pool}) : _pool = pool;
   final SshSessionPool _pool;
   Future<void> go() => _pool.execute(h, probe);
+  Future<void> check() => _pool.verifyFreshKeyAuth(h, probe);
 }
 ''';
     expect(poolAllowlistHits('ok.dart', ok), isEmpty);
     for (final bad in [
+      'void f() => _pool..verifyFreshKeyAuth(a, b)..disconnect(id);',
+      'void f() => ref.read(sessionPoolProvider).verifyFreshKeyAuth(h, p);',
+      'void f() => _pool.openSession(h);',
+      'void f() => _pool.runPasswordBootstrap(host: h);',
       'void f(SshSessionPool pool) => pool.disconnect(id);',
       'void f() => _pool?.closeAll();',
       'void f() => _pool..execute(a, b)..dropExecClients(id);',
@@ -436,16 +447,25 @@ List<String> providersHandoffHits(
 const _assertFleetReadOnlyHash =
     '3afb8e38315e5ca27c35696e492def16ec32325a673e1bfe3348b4bb2735ffbf';
 
+/// Pool members handoff code may call.
+/// - `execute`: every probe (rollout, revoke).
+/// - `verifyFreshKeyAuth` (Task 10, admitted on purpose): the new phone's
+///   real-login check. It is `disconnect(host.id)` then `execute`, so the
+///   pooled client of an earlier session can never count as proof (§1.7).
+///   `disconnect` itself stays refused.
+const _poolAllowedMembers = {'execute', 'verifyFreshKeyAuth'};
+
 /// Textual allowlist for handoff code's use of SshSessionPool (M60.2: hosts
-/// are reached only through `execute`). Comments and import lines are
-/// dropped, then:
-/// - every member access on `pool` / `_pool` (`.`, `?.`) must be
-///   `execute`, and a cascade (`..`) on it is refused;
+/// are reached only through [_poolAllowedMembers]). Comments and import
+/// lines are dropped, then:
+/// - every member access on `pool` / `_pool` (`.`, `?.`) must be in
+///   [_poolAllowedMembers], and a cascade (`..`) on it is refused;
 /// - every other `pool` / `_pool` token must be a declaration
 ///   (`SshSessionPool pool`) or the `_pool = pool` initializer, so the pool
 ///   cannot be copied to another name or passed on;
 /// - `SshSessionPool` may only appear as the type of `pool` / `_pool`;
-/// - a provider read must be followed by `.execute`.
+/// - a provider read must be followed by `.execute` (the verify runner gets
+///   the pool from providers.dart, never from a provider read in handoff).
 /// Limits: it reads text, not resolved types, so a pool reached under a name
 /// it never sees (a getter in another file, a dynamic call, a
 /// `noSuchMethod` trick) would pass. Comment stripping is textual too, so
@@ -468,7 +488,7 @@ List<String> poolAllowlistHits(String path, String source) {
   for (final m in RegExp(
     r'\b_?pool\s*(\?\.|\.\.?)\s*([A-Za-z_]\w*)',
   ).allMatches(src)) {
-    if (m[1] == '..' || m[2] != 'execute') {
+    if (m[1] == '..' || !_poolAllowedMembers.contains(m[2])) {
       hits.add('$path: ${m[0]}');
     }
   }

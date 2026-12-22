@@ -1,0 +1,197 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:kelola/data/db/database.dart';
+import 'package:kelola/data/db/host_repository.dart';
+import 'package:kelola/data/db/tunnel_repository.dart';
+import 'package:kelola/data/fleet/fleet_probe_selection_store.dart';
+import 'package:kelola/data/handoff/handoff_event_log.dart';
+import 'package:kelola/data/handoff/handoff_session_store.dart';
+import 'package:kelola/data/ssh/host_key_policy.dart';
+import 'package:kelola/data/ssh/openssh_ecdsa.dart';
+import 'package:kelola/data/ssh/session_pool.dart';
+import 'package:kelola/data/vault/vault_store.dart';
+import 'package:kelola/domain/facts/host_facts.dart';
+import 'package:kelola/domain/handoff/handoff_bundle.dart';
+import 'package:kelola/domain/handoff/handoff_envelope.dart';
+import 'package:kelola/domain/handoff/handoff_results.dart';
+import 'package:kelola/domain/hosts/host.dart';
+import 'package:kelola/domain/probes/handoff_probes.dart';
+import 'package:kelola/domain/probes/probe.dart';
+import 'package:kelola/domain/vault/vault.dart';
+
+import 'fakes.dart';
+
+/// Shared fixtures for the M60.2 new-phone receive tests (Task 10).
+
+Uint8List p256Blob(int seed) => OpensshEcdsaP256.publicBlobFromPoint(
+  Uint8List.fromList([
+    0x04,
+    ...List.generate(64, (i) => (i * seed + 1) & 0xff),
+  ]),
+);
+
+/// This (new) phone's device key.
+final Uint8List newPhoneBlob = p256Blob(7);
+final String newPhoneFp = OpensshEcdsaP256.fingerprintSha256(newPhoneBlob);
+final String newPhoneKeyPart =
+    'ecdsa-sha2-nistp256 ${base64Encode(newPhoneBlob)}';
+
+/// The old phone's device key.
+final Uint8List oldPhoneBlob = p256Blob(3);
+final String oldPhoneFp = OpensshEcdsaP256.fingerprintSha256(oldPhoneBlob);
+final String oldPhoneKeyPart =
+    'ecdsa-sha2-nistp256 ${base64Encode(oldPhoneBlob)}';
+
+/// Some other phone's key, for a file sealed to the wrong key.
+final String otherPhoneFp = OpensshEcdsaP256.fingerprintSha256(p256Blob(11));
+
+VaultRecord hostRecord(
+  String id, {
+  String address = '10.0.0.1',
+  String alias = '',
+  bool readOnly = false,
+  DateTime? updatedAt,
+}) => VaultRecord(
+  id: id,
+  kind: VaultRecordKind.host,
+  updatedAt: updatedAt ?? DateTime.utc(2026, 12, 22, 8),
+  deviceId: 'old-phone',
+  payload: {
+    'alias': alias.isEmpty ? id : alias,
+    'address': address,
+    'port': 22,
+    'username': 'ops',
+    'readOnly': readOnly,
+    'note': null,
+    'sortOrder': 0,
+    'sudoNeedsPassword': false,
+    'agentForward': false,
+  },
+);
+
+VaultRecord pinRecord(String hostId, String fingerprint) => VaultRecord(
+  id: hostId,
+  kind: VaultRecordKind.hostKey,
+  updatedAt: DateTime.utc(2026, 12, 22, 8),
+  deviceId: 'old-phone',
+  payload: {'algorithm': 'ssh-ed25519', 'fingerprint': fingerprint},
+);
+
+/// Seals [records] the way the old phone does, for [session].
+Future<Uint8List> sealForSession(
+  HandoffSession session, {
+  required List<VaultRecord> records,
+  Map<String, RolloutResult> rollout = const {},
+  String? toKeyFp,
+  DateTime? createdAt,
+}) async {
+  final bundle = buildHandoffBundle(
+    records: records,
+    deviceId: 'old-phone',
+    info: HandoffBundleInfo(
+      oldKey: oldPhoneKeyPart,
+      oldLabel: 'Pixel 7a',
+      oldKeyFp: oldPhoneFp,
+      rollout: rollout,
+    ),
+  );
+  final sealed = await sealHandoff(
+    bundle: bundle,
+    newEphPub: SimplePublicKey(session.ephPublic, type: KeyPairType.x25519),
+    n: session.n,
+    info: HandoffHeaderInfo(
+      createdAt: createdAt ?? DateTime.utc(2026, 12, 22, 9),
+      appVersion: '0.9.0',
+      fromLabel: 'Pixel 7a',
+      toKeyFp: toKeyFp ?? newPhoneFp,
+    ),
+  );
+  return Uint8List.fromList(utf8.encode(sealed.file));
+}
+
+/// The new phone's local stores over one memory database.
+class NewPhoneStores {
+  NewPhoneStores() : db = KelolaDatabase.memory() {
+    hosts = HostRepository(db);
+    vault = VaultStore(
+      db: db,
+      hosts: hosts,
+      tunnels: TunnelRepository(db),
+      selectionOf: () async => FleetProbeSelectionStore.memory(),
+    );
+    log = HandoffEventLog(db);
+  }
+
+  final KelolaDatabase db;
+  late final HostRepository hosts;
+
+  /// A host row with a fixed [id] (HostRepository.insert makes its own).
+  Future<void> insertHost(String id, {String address = '10.0.0.1'}) {
+    return db
+        .into(db.hosts)
+        .insert(
+          HostsCompanion.insert(
+            id: id,
+            alias: id,
+            address: address,
+            username: 'ops',
+            keyAlias: HostRepository.defaultKeyAlias,
+            createdAt: DateTime.utc(2026, 12, 1),
+          ),
+        );
+  }
+
+  late final VaultStore vault;
+  late final HandoffEventLog log;
+}
+
+typedef VerifyBehaviour = Future<VerifyResult> Function(Host host);
+
+class VerifyCall {
+  VerifyCall(this.host, this.probe, this.onUnknownHostKey);
+
+  final Host host;
+  final Probe<dynamic> probe;
+  final UnknownHostKeyHandler? onUnknownHostKey;
+}
+
+/// Records every [verifyFreshKeyAuth] call and the most hosts in flight at
+/// once. Any other way to a host fails the test.
+class FakeVerifyPool extends SshSessionPool {
+  FakeVerifyPool(HostRepository repo, this.behaviour)
+    : super(
+        repository: repo,
+        signer: NoSshSigner(),
+        hostKeys: HostKeyPolicy(repo),
+        publicBlob: () => newPhoneBlob,
+      );
+
+  VerifyBehaviour behaviour;
+  final calls = <VerifyCall>[];
+  int inFlight = 0;
+  int maxInFlight = 0;
+
+  @override
+  Future<T> verifyFreshKeyAuth<T>(
+    Host host,
+    Probe<T> probe, {
+    HostFacts? facts,
+    UnknownHostKeyHandler? onUnknownHostKey,
+  }) async {
+    calls.add(VerifyCall(host, probe, onUnknownHostKey));
+    if (probe is! HandoffVerifyProbe) {
+      throw StateError('only HandoffVerifyProbe is expected');
+    }
+    inFlight++;
+    if (inFlight > maxInFlight) {
+      maxInFlight = inFlight;
+    }
+    try {
+      return await behaviour(host) as T;
+    } finally {
+      inFlight--;
+    }
+  }
+}

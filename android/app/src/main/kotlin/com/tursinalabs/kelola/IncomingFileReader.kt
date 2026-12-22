@@ -1,0 +1,151 @@
+package com.tursinalabs.kelola
+
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+
+/**
+ * M60.2: reads a `.kelola` handoff file handed to Kelola by VIEW ("Open
+ * with") or SEND (share sheet). The bytes stay in memory and go to Dart on
+ * `com.tursinalabs.kelola/incoming_file`; nothing is written or imported
+ * here. Only `content:` and `file:` URIs are read, never one of Kelola's own
+ * files, and reading stops past [MAX_BYTES]. No storage permission is used:
+ * a URI the sender did not grant simply fails to open.
+ */
+object IncomingFileReader {
+    /** Same as `kHandoffMaxFileBytes` in Dart (16 MiB). */
+    const val MAX_BYTES = 16 * 1024 * 1024
+
+    private const val EXTENSION = ".kelola"
+
+    /** VIEW of a content/file URI, or SEND with a stream. */
+    fun isFileIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
+            // Reopened from Recents: the file was already offered once.
+            return false
+        }
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.scheme?.lowercase() in SCHEMES
+            Intent.ACTION_SEND -> streamOf(intent) != null
+            else -> false
+        }
+    }
+
+    /** `{bytes: ByteArray}` or `{problem: tooLarge|unreadable|notKelola}`. */
+    fun read(context: Context, intent: Intent): Map<String, Any> {
+        val uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> streamOf(intent)
+            else -> null
+        } ?: return problem("unreadable")
+        return try {
+            readUri(context, uri)
+        } catch (e: Exception) {
+            // SecurityException, FileNotFoundException, provider errors.
+            problem("unreadable")
+        }
+    }
+
+    private val SCHEMES = setOf(ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_FILE)
+
+    private fun streamOf(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        }
+
+    private fun problem(name: String): Map<String, Any> = mapOf("problem" to name)
+
+    private fun readUri(context: Context, uri: Uri): Map<String, Any> {
+        val name: String?
+        val declaredSize: Long?
+        when (uri.scheme?.lowercase()) {
+            ContentResolver.SCHEME_CONTENT -> {
+                val authority = uri.authority ?: return problem("unreadable")
+                val own = context.packageName
+                if (authority == own || authority.startsWith("$own.")) {
+                    // One of Kelola's own providers: never read our files.
+                    return problem("unreadable")
+                }
+                val meta = queryMeta(context, uri)
+                name = meta.first ?: uri.lastPathSegment
+                declaredSize = meta.second
+            }
+            ContentResolver.SCHEME_FILE -> {
+                val path = uri.path ?: return problem("unreadable")
+                val file = File(path).canonicalFile
+                if (ownDirs(context).any { file.path == it || file.path.startsWith(it + File.separator) }) {
+                    return problem("unreadable")
+                }
+                name = file.name
+                declaredSize = file.length()
+            }
+            else -> return problem("unreadable")
+        }
+        if (name == null || !name.lowercase().endsWith(EXTENSION)) {
+            return problem("notKelola")
+        }
+        if (declaredSize != null && declaredSize > MAX_BYTES) {
+            return problem("tooLarge")
+        }
+        val input = context.contentResolver.openInputStream(uri) ?: return problem("unreadable")
+        val bytes = input.use { readCapped(it) } ?: return problem("tooLarge")
+        return mapOf("bytes" to bytes)
+    }
+
+    /** Kelola's private directories, canonical. */
+    private fun ownDirs(context: Context): List<String> {
+        val dirs = mutableListOf(File(context.applicationInfo.dataDir))
+        context.createDeviceProtectedStorageContext().dataDir?.let { dirs.add(it) }
+        context.getExternalFilesDir(null)?.parentFile?.let { dirs.add(it) }
+        return dirs.map { it.canonicalPath }
+    }
+
+    private fun queryMeta(context: Context, uri: Uri): Pair<String?, Long?> {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val si = c.getColumnIndex(OpenableColumns.SIZE)
+                val n = if (ni >= 0 && !c.isNull(ni)) c.getString(ni) else null
+                val s = if (si >= 0 && !c.isNull(si)) c.getLong(si) else null
+                return n to s
+            }
+        }
+        return null to null
+    }
+
+    /**
+     * Reads at most [MAX_BYTES]; returns null as soon as one byte more is
+     * seen, without reading the rest.
+     */
+    fun readCapped(input: InputStream): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        while (true) {
+            // Never ask for more than one byte past the cap.
+            val want = minOf(buf.size, MAX_BYTES + 1 - total)
+            val n = input.read(buf, 0, want)
+            if (n < 0) break
+            total += n
+            if (total > MAX_BYTES) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+}

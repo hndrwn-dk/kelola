@@ -18,6 +18,7 @@ import 'package:kelola/data/secrets/secret_store.dart';
 import 'package:kelola/data/db/tunnel_repository.dart';
 import 'package:kelola/data/handoff/handoff_event_log.dart';
 import 'package:kelola/data/handoff/rollout_runner.dart';
+import 'package:kelola/data/handoff/verify_runner.dart';
 import 'package:kelola/data/app_lock/app_lock_port.dart';
 import 'package:kelola/data/app_lock/method_channel_app_lock.dart';
 import 'package:kelola/data/keep_awake/wakelock_plus_port.dart';
@@ -534,6 +535,16 @@ final handoffEventLogProvider = Provider<HandoffEventLog>((ref) {
 /// runner here and never reaches lib/presentation/handoff.
 final handoffRolloutRunnerProvider = Provider<RolloutRunner Function()>((ref) {
   return () => RolloutRunner(
+        pool: ref.read(sessionPoolProvider),
+        log: ref.read(handoffEventLogProvider),
+      );
+});
+
+/// M60.2 new phone: a fresh verify runner over the session pool (real key
+/// logins through `verifyFreshKeyAuth`). Same reason as the rollout runner:
+/// the pool never reaches lib/presentation/handoff.
+final handoffVerifyRunnerProvider = Provider<VerifyRunner Function()>((ref) {
+  return () => VerifyRunner(
         pool: ref.read(sessionPoolProvider),
         log: ref.read(handoffEventLogProvider),
       );

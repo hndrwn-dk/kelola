@@ -288,19 +288,16 @@ void main() {
     expect(find.textContaining('keystore-secret-detail'), findsNothing);
   });
 
-  testWidgets('PR A: no Import text on the screen', (tester) async {
+  testWidgets('PR B: the screen offers Import file', (tester) async {
     await pumpScreen(tester);
-    expect(
-      find.textContaining(RegExp('import', caseSensitive: false)),
-      findsNothing,
-    );
+    expect(find.text('Import file'), findsOneWidget);
+    // It only opens the picked file on the import screen; nothing on this
+    // screen imports.
     final src = File('lib/presentation/handoff/new_phone_qr_screen.dart')
-        .readAsStringSync()
-        .replaceAll(
-          RegExp(r'''^\s*import\s+['"][^'"]*['"][^;]*;''', multiLine: true),
-          '',
-        );
-    expect(src.contains(RegExp('import', caseSensitive: false)), isFalse);
+        .readAsStringSync();
+    expect(src, contains('HandoffImportScreen.route('));
+    expect(src, isNot(contains('importNow(')));
+    expect(src, isNot(contains('applyPlan(')));
   });
 
   testWidgets('backend tee: no StrongBox text, says TEE', (tester) async {
