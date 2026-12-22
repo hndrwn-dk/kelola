@@ -8,6 +8,12 @@ import 'package:kelola/domain/services/web_lens.dart';
 String fixture(String name) =>
     File('test/fixtures/services/$name').readAsStringSync();
 
+/// Time limit for the hostile-input tests. Each takes about 1 s alone, but
+/// CI runs many test files at once on a small runner and has taken 6-8 s.
+/// A quadratic blowup on inputs this size takes minutes, so 20 s still
+/// catches one without failing on a busy runner.
+const _hostileBudget = Duration(seconds: 20);
+
 void main() {
   test('two server blocks with multiple server_name', () {
     final r = parseNginxDump(fixture('nginx_T_ubuntu.txt'));
@@ -414,7 +420,7 @@ http {
     test('200k nested blocks with includes: fast, truncated, no throw', () {
       final sw = Stopwatch()..start();
       final r = parseNginxDump('a{include b;' * 200000);
-      expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(sw.elapsed, lessThan(_hostileBudget));
       expect(r.truncated, isTrue);
       expect(r.vhosts, isEmpty);
     });
@@ -443,7 +449,7 @@ http {
       }
       final sw = Stopwatch()..start();
       final r = parseNginxDump(b.toString());
-      expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(sw.elapsed, lessThan(_hostileBudget));
       expect(r.truncated, isTrue);
       expect(r.vhosts, isNotEmpty);
     });
@@ -459,7 +465,7 @@ http {
       }
       final sw = Stopwatch()..start();
       final r = parseNginxDump(b.toString());
-      expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(sw.elapsed, lessThan(_hostileBudget));
       expect(r.truncated, isTrue);
       for (final v in r.vhosts) {
         expect(v.listen.length, lessThanOrEqualTo(256));
@@ -475,7 +481,7 @@ http {
       }
       final sw = Stopwatch()..start();
       final r = parseNginxDump(b.toString());
-      expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(sw.elapsed, lessThan(_hostileBudget));
       expect(r.vhosts, isNotEmpty);
     });
   });
