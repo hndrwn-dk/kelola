@@ -590,6 +590,12 @@ void _realTrees() {
       if (which.exitCode != 0 || bb.isEmpty) return;
       final t = Directory.systemTemp.createTempSync('kelola_bb');
       final r = Process.runSync(bb, ['--install', '-s', t.path]);
+      // The applet dir becomes PATH, so the busybox binary must be in it too.
+      if (r.exitCode == 0 &&
+          FileSystemEntity.typeSync('${t.path}/busybox', followLinks: false) ==
+              FileSystemEntityType.notFound) {
+        Link('${t.path}/busybox').createSync(bb);
+      }
       if (r.exitCode == 0 && File('${t.path}/find').existsSync()) {
         bbDir = t.path;
       } else {

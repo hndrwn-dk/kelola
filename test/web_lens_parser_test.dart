@@ -946,6 +946,12 @@ void main() {
         if (which.exitCode != 0 || bb.isEmpty) return;
         final d = Directory.systemTemp.createTempSync('kelola_bb_lens');
         final r = Process.runSync(bb, ['--install', '-s', d.path]);
+        // The applet dir becomes PATH, so the busybox binary must be in it too.
+        if (r.exitCode == 0 &&
+            FileSystemEntity.typeSync('${d.path}/busybox', followLinks: false) ==
+                FileSystemEntityType.notFound) {
+          Link('${d.path}/busybox').createSync(bb);
+        }
         if (r.exitCode == 0 && File('${d.path}/stat').existsSync()) {
           bbDir = d.path;
         } else {
@@ -1705,6 +1711,12 @@ echo "subject=CN = site.example"''');
         if (which.exitCode != 0 || bb.isEmpty) return;
         final d = Directory.systemTemp.createTempSync('kelola_bb_apache');
         final r = Process.runSync(bb, ['--install', '-s', d.path]);
+        // The applet dir becomes PATH, so the busybox binary must be in it too.
+        if (r.exitCode == 0 &&
+            FileSystemEntity.typeSync('${d.path}/busybox', followLinks: false) ==
+                FileSystemEntityType.notFound) {
+          Link('${d.path}/busybox').createSync(bb);
+        }
         if (r.exitCode == 0 && File('${d.path}/awk').existsSync()) {
           bbDir = d.path;
         } else {
