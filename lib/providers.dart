@@ -16,6 +16,8 @@ import 'package:kelola/data/db/host_repository.dart';
 import 'package:kelola/data/secrets/flutter_secure_secret_store.dart';
 import 'package:kelola/data/secrets/secret_store.dart';
 import 'package:kelola/data/db/tunnel_repository.dart';
+import 'package:kelola/data/handoff/handoff_event_log.dart';
+import 'package:kelola/data/handoff/rollout_runner.dart';
 import 'package:kelola/data/app_lock/app_lock_port.dart';
 import 'package:kelola/data/app_lock/method_channel_app_lock.dart';
 import 'package:kelola/data/keep_awake/wakelock_plus_port.dart';
@@ -497,6 +499,21 @@ final vaultControllerProvider = Provider<VaultController>((ref) {
 final backupFileIoProvider = Provider<BackupFileIo>(
   (ref) => const FilePickerBackupFileIo(),
 );
+
+/// M60.2: local `handoff_events` rows.
+final handoffEventLogProvider = Provider<HandoffEventLog>((ref) {
+  return HandoffEventLog(ref.watch(databaseProvider));
+});
+
+/// M60.2 old phone: a fresh rollout runner over the session pool. Handoff
+/// code may only call `execute` on the pool, so the pool is handed to the
+/// runner here and never reaches lib/presentation/handoff.
+final handoffRolloutRunnerProvider = Provider<RolloutRunner Function()>((ref) {
+  return () => RolloutRunner(
+        pool: ref.read(sessionPoolProvider),
+        log: ref.read(handoffEventLogProvider),
+      );
+});
 
 final hostsProvider = StreamProvider<List<Host>>((ref) {
   return ref.watch(hostRepositoryProvider).watchList().map(sortByAttention);

@@ -4,9 +4,11 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kelola/data/device/device_label.dart';
 import 'package:kelola/data/handoff/handoff_session_store.dart';
+import 'package:kelola/data/handoff/handoff_share.dart';
 import 'package:kelola/data/ssh/openssh_ecdsa.dart';
 import 'package:kelola/domain/handoff/handoff_payload.dart';
 import 'package:kelola/domain/handoff/verification_code.dart';
+import 'package:kelola/presentation/handoff/handoff_qr_source.dart';
 import 'package:kelola/providers.dart';
 
 /// Riverpod wiring for the M60.2 handoff screens.
@@ -68,3 +70,13 @@ NewPhoneQr buildNewPhoneQr({
     builtAt: now,
   );
 }
+
+/// The old phone's QR scanner. Tests swap in a source that injects text.
+final handoffQrSourceProvider = Provider<HandoffQrSource>((ref) {
+  return const ZxingHandoffQrSource();
+});
+
+/// Share sheet for the sealed file. Tests swap the share call.
+final handoffFileSharerProvider = Provider<HandoffFileSharer>((ref) {
+  return HandoffFileSharer();
+});
