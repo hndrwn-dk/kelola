@@ -28,39 +28,61 @@ String _identity(String address, int port, String username) =>
     '${address.trim().toLowerCase()}|$port|${username.trim()}';
 
 /// Matches each host record in [incoming] to the host it became on this
-/// phone ([local], read after the import): the same id, or else the same
-/// address, port and user (how the import planner matches a host it already
-/// has). [rollout] is keyed by the old phone's host ids. Hosts not found on
-/// this phone are left out.
+/// phone ([local], read after the import), one to one, with the import
+/// planner's rules: the same id first; otherwise the same address, port and
+/// user, but never a local host that is itself one of the file's host ids or
+/// that another record already claimed. [rollout] is keyed by the old
+/// phone's host ids. Hosts not found on this phone are left out.
 List<HandoffImportedHost> handoffImportedHosts({
   required List<VaultRecord> incoming,
   required Map<String, RolloutResult> rollout,
   required List<Host> local,
 }) {
+  final records = [
+    for (final r in incoming)
+      if (r.kind == VaultRecordKind.host && !r.tombstone) r,
+  ];
   final byId = {for (final h in local) h.id: h};
-  final byIdentity = <String, Host>{};
+  final incomingIds = {for (final r in records) r.id};
+  final byIdentity = <String, List<Host>>{};
   for (final h in local) {
-    byIdentity.putIfAbsent(_identity(h.address, h.port, h.username), () => h);
+    byIdentity
+        .putIfAbsent(_identity(h.address, h.port, h.username), () => [])
+        .add(h);
   }
-  final out = <HandoffImportedHost>[];
-  final seen = <String>{};
-  for (final r in incoming) {
-    if (r.kind != VaultRecordKind.host || r.tombstone) {
+  final claimed = <String>{};
+  final matched = <String, Host>{};
+  // Pass 1: ids this phone has.
+  for (final r in records) {
+    final host = byId[r.id];
+    if (host != null && claimed.add(host.id)) {
+      matched[r.id] = host;
+    }
+  }
+  // Pass 2: address, port and user, each local host at most once.
+  for (final r in records) {
+    if (matched.containsKey(r.id) || byId.containsKey(r.id)) {
       continue;
     }
-    final host =
-        byId[r.id] ??
+    final candidates =
         byIdentity[_identity(
           r.payload['address'] as String? ?? '',
           r.payload['port'] as int? ?? 22,
           r.payload['username'] as String? ?? '',
-        )];
-    if (host == null || !seen.add(host.id)) {
-      continue;
+        )] ??
+        const <Host>[];
+    for (final h in candidates) {
+      if (!incomingIds.contains(h.id) && claimed.add(h.id)) {
+        matched[r.id] = h;
+        break;
+      }
     }
-    out.add(HandoffImportedHost(host: host, rollout: rollout[r.id]));
   }
-  return out;
+  return [
+    for (final r in records)
+      if (matched[r.id] != null)
+        HandoffImportedHost(host: matched[r.id]!, rollout: rollout[r.id]),
+  ];
 }
 
 /// [plan] with every added host bound to [keyAlias] (this phone's device

@@ -75,6 +75,16 @@ class HandoffCodesNotConfirmed implements Exception {
   String toString() => 'HandoffCodesNotConfirmed';
 }
 
+/// [NewPhoneImport.importNow] found the setup session used up (another
+/// import ran) or expired since the file was opened. The plaintext is gone;
+/// show [kHandoffNotForSessionCopy].
+class HandoffSessionGone implements Exception {
+  const HandoffSessionGone();
+
+  @override
+  String toString() => 'HandoffSessionGone';
+}
+
 /// One received file. Single use: a new file makes a new controller.
 class NewPhoneImport {
   NewPhoneImport({
@@ -243,9 +253,11 @@ class NewPhoneImport {
     return withHandoffKeyAlias(plan, HostRepository.defaultKeyAlias);
   }
 
-  /// Merges the file into this phone and uses up the session, so the file
+  /// Uses up the session, then merges the file into this phone, so the file
   /// cannot be imported again. Throws [HandoffCodesNotConfirmed] before
-  /// Codes match and [StateError] without an open file.
+  /// Codes match, [StateError] without an open file, and
+  /// [HandoffSessionGone] (plaintext dropped) when the session expired or
+  /// another import used it up since [open].
   Future<List<HandoffImportedHost>> importNow() async {
     final opened = _opened;
     final session = _session;
@@ -257,9 +269,15 @@ class NewPhoneImport {
       throw const HandoffCodesNotConfirmed();
     }
     final plan = await _plan(opened);
+    // Claimed before writing: a second screen with a file for the same
+    // session, or a code screen left open past the TTL, gets nothing.
+    if (!await _sessions.takeIf(session.n)) {
+      discard();
+      _info = null;
+      throw const HandoffSessionGone();
+    }
     await _vault.applyPlan(plan);
     _imported = true;
-    await _sessions.clearIf(session.n);
     final incoming = opened.plain.records;
     _opened = null;
     _importedHosts = handoffImportedHosts(

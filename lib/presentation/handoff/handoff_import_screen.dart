@@ -108,11 +108,9 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
     });
   }
 
-  Future<void> _codesMatch() async {
-    final code = _import.fileCode;
-    if (code == null) {
-      return;
-    }
+  /// [code] is the code the button's screen showed, so a stale screen
+  /// cannot confirm another file.
+  Future<void> _codesMatch(String code) async {
     setState(() => _busy = true);
     try {
       _import.confirmCodesMatch(code);
@@ -148,27 +146,39 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
       _busy = true;
       _importError = null;
     });
+    final List<HandoffImportedHost> hosts;
     try {
-      final hosts = await _import.importNow();
-      if (!mounted) {
-        return;
+      hosts = await _import.importNow();
+    } on HandoffSessionGone {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _plan = null;
+          _error = HandoffOpenError.notForSession;
+        });
       }
-      setState(() => _busy = false);
-      _check([
-        for (final h in hosts)
-          if (h.shouldVerify) h.host,
-      ]);
+      return;
     } catch (_) {
       if (mounted) {
         setState(() {
           _busy = false;
-          // applyPlan runs in one transaction.
+          // applyPlan runs in one transaction; only reading the host list
+          // back can fail after it.
           _importError = _import.imported
               ? 'Imported, but the host list could not be read. Reopen Kelola.'
               : 'Could not import. Nothing was changed.';
         });
       }
+      return;
     }
+    if (!mounted) {
+      return;
+    }
+    setState(() => _busy = false);
+    _check([
+      for (final h in hosts)
+        if (h.shouldVerify) h.host,
+    ]);
   }
 
   /// Real key logins (at most four at once) through the verify runner.
@@ -365,7 +375,7 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
       const SizedBox(height: 18),
       KelolaPrimaryButton(
         label: 'Codes match',
-        onTap: _busy ? null : _codesMatch,
+        onTap: _busy || code.isEmpty ? null : () => _codesMatch(code),
       ),
       const SizedBox(height: 8),
       OutlinedButton(

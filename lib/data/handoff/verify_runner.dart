@@ -46,7 +46,8 @@ class VerifyProgress {
 /// [SshSessionPool.verifyFreshKeyAuth], which drops any pooled client first,
 /// so an older session can never count as proof. The probe runs `true`
 /// (read risk), so read-only hosts are checked too. Each finished host
-/// writes one `verify` row to `handoff_events`.
+/// writes one `verify` row to `handoff_events`. "Needs manual setup"
+/// ([VerifyResult.authFailed]) is only an auth failure or a missing key.
 class VerifyRunner {
   VerifyRunner({
     required SshSessionPool pool,
@@ -73,7 +74,12 @@ class VerifyRunner {
     required String peerKeyFp,
     UnknownHostKeyHandler? onUnknownHostKey,
   }) {
-    final out = StreamController<VerifyProgress>();
+    // Cancelling the subscription (the screen closed) stops new logins; a
+    // login already running may finish.
+    var cancelled = false;
+    final out = StreamController<VerifyProgress>(
+      onCancel: () => cancelled = true,
+    );
 
     Future<void> finish(
       Host host,
@@ -113,7 +119,7 @@ class VerifyRunner {
       }
       var next = 0;
       Future<void> worker() async {
-        while (next < hosts.length) {
+        while (!cancelled && next < hosts.length) {
           final host = hosts[next++];
           out.add(VerifyProgress(hostId: host.id, state: VerifyState.running));
           final (result, excerpt, mismatch) = await _verifyOne(
@@ -145,11 +151,14 @@ class VerifyRunner {
         const HandoffVerifyProbe(),
         onUnknownHostKey: onUnknownHostKey,
       );
+      if (result == VerifyResult.verified) {
+        return (VerifyResult.verified, null, null);
+      }
+      // The login worked but `true` exited non-zero (forced command,
+      // restricted shell): not an auth problem, so Retry, not manual setup.
       return (
-        result,
-        result == VerifyResult.verified
-            ? null
-            : 'Logged in, but the check command did not succeed',
+        VerifyResult.unreachable,
+        'Logged in, but the check command did not succeed',
         null,
       );
     } on HostKeyMismatchException catch (e) {

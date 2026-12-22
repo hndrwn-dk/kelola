@@ -134,38 +134,93 @@ void main() {
       },
     );
 
-    test('the picker asks for data and refuses files over the cap', () async {
-      var withData = false;
-      Future<FilePickerResult?> pick(bool data) async {
-        withData = data;
-        return FilePickerResult([
-          PlatformFile(
-            name: 'kelola-handoff-Pixel-7a-20261222.kelola',
-            size: kHandoffMaxFileBytes + 1,
-            bytes: Uint8List(8),
-          ),
-        ]);
+    test('the picker streams with a cap and clears its cached copy', () async {
+      var streamed = false;
+      var clears = 0;
+      Future<void> clear() async => clears++;
+
+      // Declared size over the cap: refused before any read.
+      final big = await FilePickerHandoffFile(
+        pickFiles: (withReadStream) async {
+          streamed = withReadStream;
+          return FilePickerResult([
+            PlatformFile(
+              name: 'kelola-handoff-Pixel-7a-20261222.kelola',
+              size: kHandoffMaxFileBytes + 1,
+              readStream: Stream.value(Uint8List(8)),
+            ),
+          ]);
+        },
+        clearTemporaryFiles: clear,
+      ).pick();
+      expect(streamed, isTrue);
+      expect(big!.problem, IncomingFileProblem.tooLarge);
+      expect(clears, 1);
+
+      // Declared size wrong (small), stream longer than the cap: reading
+      // stops one chunk past the cap.
+      var pulled = 0;
+      Stream<List<int>> endless() async* {
+        while (true) {
+          pulled++;
+          yield Uint8List(1 << 20);
+        }
       }
 
-      final big = await FilePickerHandoffFile(pickFiles: pick).pick();
-      expect(withData, isTrue);
-      expect(big!.problem, IncomingFileProblem.tooLarge);
+      final liar = await FilePickerHandoffFile(
+        pickFiles: (_) async => FilePickerResult([
+          PlatformFile(name: 'a.kelola', size: 3, readStream: endless()),
+        ]),
+        clearTemporaryFiles: clear,
+      ).pick();
+      expect(liar!.problem, IncomingFileProblem.tooLarge);
+      expect(pulled, lessThanOrEqualTo(kHandoffMaxFileBytes ~/ (1 << 20) + 2));
+      expect(clears, 2);
 
       final ok = await FilePickerHandoffFile(
         pickFiles: (_) async => FilePickerResult([
-          PlatformFile(name: 'a.kelola', size: 3, bytes: Uint8List(3)),
+          PlatformFile(
+            name: 'a.kelola',
+            size: 3,
+            readStream: Stream.fromIterable([
+              [1],
+              [2, 3],
+            ]),
+          ),
         ]),
+        clearTemporaryFiles: clear,
       ).pick();
-      expect(ok!.bytes, hasLength(3));
+      expect(ok!.bytes, [1, 2, 3]);
       expect(
-        await FilePickerHandoffFile(pickFiles: (_) async => null).pick(),
+        await FilePickerHandoffFile(
+          pickFiles: (_) async => null,
+          clearTemporaryFiles: clear,
+        ).pick(),
         isNull,
       );
-      final noData = await FilePickerHandoffFile(
+      final noStream = await FilePickerHandoffFile(
         pickFiles: (_) async =>
             FilePickerResult([PlatformFile(name: 'a.kelola', size: 3)]),
+        clearTemporaryFiles: () async => throw StateError('no cache'),
       ).pick();
-      expect(noData!.problem, IncomingFileProblem.unreadable);
+      expect(noStream!.problem, IncomingFileProblem.unreadable);
+    });
+
+    test('a capped stream read: exactly the cap is kept', () async {
+      final atCap = await readCappedStream(
+        Stream.fromIterable([Uint8List(4), Uint8List(4)]),
+        maxBytes: 8,
+      );
+      expect(atCap.bytes, hasLength(8));
+      final over = await readCappedStream(
+        Stream.fromIterable([Uint8List(4), Uint8List(5)]),
+        maxBytes: 8,
+      );
+      expect(over.problem, IncomingFileProblem.tooLarge);
+      final broken = await readCappedStream(
+        Stream<List<int>>.error(const FileSystemException('gone')),
+      );
+      expect(broken.problem, IncomingFileProblem.unreadable);
     });
   });
 
@@ -525,6 +580,85 @@ void main() {
       );
     });
 
+    test('two screens on one session: the second import is refused', () async {
+      final s = await sessions.start('Pixel 9');
+      final bytes = await sealForSession(
+        s,
+        records: [hostRecord('h1'), hostRecord('h2', address: '10.0.0.2')],
+      );
+      NewPhoneImport mk() => NewPhoneImport(
+        sessions: sessions,
+        vault: phone.vault,
+        hosts: phone.hosts,
+        log: phone.log,
+        now: () => now,
+      );
+      final a = mk();
+      final b = mk();
+      for (final imp in [a, b]) {
+        expect(
+          await imp.open(
+            IncomingHandoffFile.fromBytes(bytes),
+            ownKeyFp: newPhoneFp,
+          ),
+          isNull,
+        );
+        imp.confirmCodesMatch(imp.fileCode!);
+      }
+      await a.importNow();
+      final hostsAfterA = (await phone.hosts.list()).length;
+      await expectLater(b.importNow(), throwsA(isA<HandoffSessionGone>()));
+      expect(b.isOpen, isFalse);
+      expect(b.info, isNull);
+      expect(b.imported, isFalse);
+      expect((await phone.hosts.list()).length, hostsAfterA);
+    });
+
+    test('both imports at once: only one gets the session', () async {
+      final s = await sessions.start('Pixel 9');
+      final bytes = await sealForSession(s, records: [hostRecord('h1')]);
+      final imps = [
+        for (var i = 0; i < 2; i++)
+          NewPhoneImport(
+            sessions: sessions,
+            vault: phone.vault,
+            hosts: phone.hosts,
+            log: phone.log,
+            now: () => now,
+          ),
+      ];
+      for (final imp in imps) {
+        await imp.open(IncomingHandoffFile.fromBytes(bytes), ownKeyFp: newPhoneFp);
+        imp.confirmCodesMatch(imp.fileCode!);
+      }
+      final outcomes = await Future.wait([
+        for (final imp in imps)
+          imp.importNow().then((_) => 'ok', onError: (Object e) => '$e'),
+      ]);
+      expect(outcomes..sort(), ['HandoffSessionGone', 'ok']);
+    });
+
+    test('a code screen left open past the TTL cannot import', () async {
+      final s = await sessions.start('Pixel 9');
+      final bytes = await sealForSession(s, records: [hostRecord('h1')]);
+      final imp = await (() async {
+        final i = NewPhoneImport(
+          sessions: sessions,
+          vault: phone.vault,
+          hosts: phone.hosts,
+          log: phone.log,
+          now: () => now,
+        );
+        await i.open(IncomingHandoffFile.fromBytes(bytes), ownKeyFp: newPhoneFp);
+        i.confirmCodesMatch(i.fileCode!);
+        return i;
+      })();
+      now = now.add(kHandoffSessionTtl + const Duration(seconds: 1));
+      await expectLater(imp.importNow(), throwsA(isA<HandoffSessionGone>()));
+      expect(imp.isOpen, isFalse);
+      expect(await phone.hosts.list(), isEmpty);
+    });
+
     test(
       'a local host with the same address keeps its trust, gets no pin',
       () async {
@@ -610,6 +744,40 @@ void main() {
       );
       expect(targets.map((t) => t.host.id), ['a', 'local-b']);
       expect(targets.map((t) => t.shouldVerify), [true, true]);
+    });
+
+    test('address matches are one to one, like the planner', () {
+      // Before import this phone had `local` at 10.0.0.5. The file has two
+      // hosts at that address: the planner mapped a1 onto `local` and added
+      // a2 under its own id.
+      Host at(String id) => Host(
+        id: id,
+        alias: id,
+        address: '10.0.0.5',
+        port: 22,
+        username: 'ops',
+        keyAlias: 'k',
+      );
+      final targets = handoffImportedHosts(
+        incoming: [
+          hostRecord('a1', address: '10.0.0.5'),
+          hostRecord('a2', address: '10.0.0.5'),
+          hostRecord('a3', address: '10.0.0.5'),
+        ],
+        rollout: {
+          'a1': RolloutResult.added,
+          'a2': RolloutResult.symlink,
+          'a3': RolloutResult.added,
+        },
+        // a2 listed first, so a first-match lookup would pick it.
+        local: [at('a2'), at('local')],
+      );
+      expect({for (final t in targets) t.host.id: t.rollout}, {
+        'a2': RolloutResult.symlink,
+        'local': RolloutResult.added,
+      });
+      // a3 found no unclaimed host: left out, never doubled up.
+      expect(targets, hasLength(2));
     });
 
     test('withHandoffKeyAlias changes added hosts only', () {
@@ -715,7 +883,7 @@ void main() {
           {for (final e in done.entries) e.key: e.value.result},
           {
             'ok': VerifyResult.verified,
-            'exit1': VerifyResult.authFailed,
+            'exit1': VerifyResult.unreachable,
             'auth': VerifyResult.authFailed,
             'key': VerifyResult.authFailed,
             'mm': VerifyResult.hostKeyMismatch,
@@ -769,6 +937,32 @@ void main() {
       await finished.future;
       expect(done, hasLength(10));
       expect(pool.maxInFlight, 4);
+    });
+
+    test('cancelling stops new logins after the running batch', () async {
+      final gates = <String, Completer<VerifyResult>>{};
+      final pool = FakeVerifyPool(phone.hosts, (h) {
+        final c = Completer<VerifyResult>();
+        gates[h.id] = c;
+        return c.future;
+      });
+      final runner = VerifyRunner(pool: pool, log: phone.log);
+      final sub = runner
+          .check(
+            hosts: [for (var i = 0; i < 10; i++) _host('h$i')],
+            peerLabel: 'Pixel 7a',
+            peerKeyFp: oldPhoneFp,
+          )
+          .listen((_) {});
+      await pumpEventQueue();
+      expect(pool.calls, hasLength(4));
+      await sub.cancel();
+      for (final c in gates.values) {
+        c.complete(VerifyResult.verified);
+      }
+      await pumpEventQueue();
+      await pumpEventQueue();
+      expect(pool.calls, hasLength(4));
     });
 
     test('more than four in parallel is refused', () {

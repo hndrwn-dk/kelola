@@ -64,12 +64,18 @@ void main() {
     expect(schemes, {'content', 'file'});
   });
 
-  test('SEND of any type (the name is checked in code)', () {
+  test('SEND of octet-stream only (the name is still checked in code)', () {
     final f = mainActivityFilters().where(
       (f) => has(f, 'android.intent.action.SEND'),
     );
     expect(f, hasLength(1));
-    expect(has(f.single, 'android:mimeType="*/*"'), isTrue);
+    expect(has(f.single, 'android:mimeType="application/octet-stream"'), isTrue);
+    expect(has(f.single, 'android:mimeType="*/*"'), isFalse);
+    // The old phone shares with this type.
+    expect(
+      File('lib/data/handoff/handoff_share.dart').readAsStringSync(),
+      contains("'application/octet-stream'"),
+    );
     expect(has(f.single, 'android.intent.category.DEFAULT'), isTrue);
   });
 
@@ -127,7 +133,7 @@ void main() {
       // Its own files and providers are refused.
       expect(reader, contains('authority.startsWith("\$own.")'));
       expect(reader, contains('ownDirs(context)'));
-      // The .kelola name check for SEND */*.
+      // The .kelola name check for SEND and VIEW.
       expect(reader, contains('endsWith(EXTENSION)'));
       expect(reader, contains('private const val EXTENSION = ".kelola"'));
       expect(reader, isNot(contains('openFileOutput')));

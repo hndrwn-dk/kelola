@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:kelola/domain/handoff/handoff_envelope.dart'
@@ -122,32 +124,73 @@ abstract interface class HandoffFilePicker {
 
 class FilePickerHandoffFile implements HandoffFilePicker {
   const FilePickerHandoffFile({
-    Future<FilePickerResult?> Function(bool withData)? pickFiles,
-  }) : _pickFiles = pickFiles;
+    Future<FilePickerResult?> Function(bool withReadStream)? pickFiles,
+    Future<void> Function()? clearTemporaryFiles,
+  }) : _pickFiles = pickFiles,
+       _clearTemporaryFiles = clearTemporaryFiles;
 
-  final Future<FilePickerResult?> Function(bool withData)? _pickFiles;
+  final Future<FilePickerResult?> Function(bool withReadStream)? _pickFiles;
+  final Future<void> Function()? _clearTemporaryFiles;
 
-  static Future<FilePickerResult?> _systemPicker(bool withData) {
+  static Future<FilePickerResult?> _systemPicker(bool withReadStream) {
     return FilePicker.platform.pickFiles(
       dialogTitle: 'Open the file from your old phone',
-      withData: withData,
+      withReadStream: withReadStream,
     );
   }
 
+  static Future<void> _systemClear() async {
+    await FilePicker.platform.clearTemporaryFiles();
+  }
+
+  /// Streams the picked file and stops one byte past
+  /// [kHandoffMaxFileBytes], so a huge file is never read whole. The
+  /// picker's cached copy is removed afterwards (best effort).
   @override
   Future<IncomingHandoffFile?> pick() async {
-    final result = await (_pickFiles ?? _systemPicker)(true);
-    final file = result?.files.singleOrNull;
-    if (file == null) {
-      return null;
+    try {
+      final result = await (_pickFiles ?? _systemPicker)(true);
+      final file = result?.files.singleOrNull;
+      if (file == null) {
+        return null;
+      }
+      if (file.size > kHandoffMaxFileBytes) {
+        return const IncomingHandoffFile.problem(IncomingFileProblem.tooLarge);
+      }
+      final stream = file.readStream;
+      if (stream == null) {
+        return const IncomingHandoffFile.problem(
+          IncomingFileProblem.unreadable,
+        );
+      }
+      return await readCappedStream(stream);
+    } finally {
+      try {
+        await (_clearTemporaryFiles ?? _systemClear)();
+      } catch (_) {
+        // Best effort: nothing to show the user.
+      }
     }
-    if (file.size > kHandoffMaxFileBytes) {
-      return const IncomingHandoffFile.problem(IncomingFileProblem.tooLarge);
-    }
-    final data = file.bytes;
-    if (data == null) {
-      return const IncomingHandoffFile.problem(IncomingFileProblem.unreadable);
-    }
-    return IncomingHandoffFile.fromBytes(data);
   }
+}
+
+/// Reads [stream] into memory, stopping (and cancelling it) as soon as more
+/// than [maxBytes] arrive. A read error is [IncomingFileProblem.unreadable].
+Future<IncomingHandoffFile> readCappedStream(
+  Stream<List<int>> stream, {
+  int maxBytes = kHandoffMaxFileBytes,
+}) async {
+  final out = BytesBuilder(copy: false);
+  try {
+    await for (final chunk in stream) {
+      if (out.length + chunk.length > maxBytes) {
+        // Leaving the loop cancels the subscription: nothing more is read.
+        return const IncomingHandoffFile.problem(IncomingFileProblem.tooLarge);
+      }
+      out.add(chunk);
+    }
+  } catch (_) {
+    return const IncomingHandoffFile.problem(IncomingFileProblem.unreadable);
+  }
+  return IncomingHandoffFile.fromBytes(out.takeBytes());
 }
