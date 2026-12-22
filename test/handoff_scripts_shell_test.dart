@@ -61,6 +61,14 @@ class _Run {
   final String stderr;
 }
 
+/// Every tool the scripts, the production wrapper (`printf`, `base64`) and
+/// the TERM shim (`sleep`) call, as busybox applets. `restorecon` is only
+/// probed with `command -v`, so its absence is expected.
+const _busyboxApplets = [
+  'sh', 'awk', 'grep', 'mktemp', 'tail', 'wc', 'cut', 'chmod', 'mv', 'rm',
+  'mkdir', 'base64', 'printf', 'cat', 'sleep', 'echo', 'test', '[', 'true',
+];
+
 String? _which(String binary) {
   final r = Process.runSync('sh', ['-c', 'command -v $binary']);
   final out = (r.stdout as String).trim();
@@ -118,6 +126,10 @@ void main() {
       late String home;
       late String ssh;
       late String ak;
+      // busybox only: a dir of applet symlinks that is the whole PATH, so
+      // every tool the scripts call is a busybox applet, never GNU.
+      String? bbBin;
+      final isBusybox = name == 'busybox sh';
 
       setUp(() {
         root = Directory.systemTemp.createTempSync('kelola-handoff-shell');
@@ -125,6 +137,23 @@ void main() {
         Directory(home).createSync();
         ssh = p.join(home, '.ssh');
         ak = p.join(ssh, 'authorized_keys');
+        if (isBusybox) {
+          final listed = (Process.runSync(shell!.exe, ['--list']).stdout
+                  as String)
+              .split('\n')
+              .map((l) => l.trim())
+              .toSet();
+          final missing =
+              _busyboxApplets.where((a) => !listed.contains(a)).toList();
+          if (missing.isNotEmpty) {
+            throw StateError('busybox lacks applets: ${missing.join(' ')}');
+          }
+          bbBin = p.join(root.path, 'bb-bin');
+          Directory(bbBin!).createSync();
+          for (final a in _busyboxApplets) {
+            Link(p.join(bbBin!, a)).createSync(shell.exe);
+          }
+        }
       });
 
       tearDown(() {
@@ -138,7 +167,9 @@ void main() {
         String? pathPrefix,
         Future<void> Function(Process process)? during,
       }) async {
-        final path = Platform.environment['PATH'] ?? '/usr/bin:/bin';
+        // busybox: bb-bin ONLY, no parent PATH, so a GNU tool can't sneak in.
+        final path =
+            bbBin ?? Platform.environment['PATH'] ?? '/usr/bin:/bin';
         final process = await Process.start(
           shell!.exe,
           [...shell.prefix, '-c', command, 'kelola-handoff'],
@@ -187,6 +218,22 @@ void main() {
               .where((n) => n.startsWith('.kelola-revoke.'))
               .toList()
           : const [];
+
+      if (isBusybox) {
+        test('sanity: awk and the other tools resolve into bb-bin', () async {
+          final r = await run(
+            'for t in awk grep mktemp base64 cut tail wc; do command -v \$t; '
+            'done; awk "BEGIN { print 1 + 1 }"',
+            const [],
+          );
+          expect(r.exitCode, 0, reason: r.stderr);
+          final lines = const LineSplitter().convert(r.stdout);
+          expect(lines.take(7), everyElement(startsWith('$bbBin/')),
+              reason: r.stdout);
+          expect(lines.first, p.join(bbBin!, 'awk'));
+          expect(lines.last, '2');
+        });
+      }
 
       group('rollout', () {
         test('no ~/.ssh: added, dir 700, file 600', () async {
@@ -409,9 +456,11 @@ void main() {
           // A shim awk sleeps, so the shell is mid-run (temp file made) when
           // TERM lands; the trap must then exit 15, not carry on.
           final bin = Directory(p.join(root.path, 'bin'))..createSync();
-          final realAwk = _which('awk')!;
+          final realAwk =
+              isBusybox ? p.join(bbBin!, 'awk') : _which('awk')!;
+          final shebang = isBusybox ? '#!${shell!.exe} sh' : '#!/bin/sh';
           final shim = File(p.join(bin.path, 'awk'))
-            ..writeAsStringSync('#!/bin/sh\nsleep 2\nexec $realAwk "\$@"\n');
+            ..writeAsStringSync('$shebang\nsleep 2\nexec $realAwk "\$@"\n');
           _chmod('755', shim.path);
           final r = await revoke(
             revokeIn,

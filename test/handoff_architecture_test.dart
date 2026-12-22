@@ -124,14 +124,16 @@ void main() {
       ...dartFiles('data/vault'),
     ];
     expect(files, isNotEmpty);
-    // SshSessionPool is the one sanctioned way to a host (it signs through
-    // the hardware identity internally), so the walk stops there; the test
-    // below limits what handoff may call on it.
+    // For handoff files only, SshSessionPool is the one sanctioned way to a
+    // host (it signs through the hardware identity internally), so their walk
+    // stops there; the allowlist test below limits what they may call on it.
+    // Vault files get no such stop.
     const gateway = 'lib/data/ssh/session_pool.dart';
     final hits = <String>[];
     for (final f in files) {
       final path = rel(f.path);
-      final closure = importClosure(path, stopAt: {...forbidden, gateway});
+      final stop = isHandoffPath(path) ? {...forbidden, gateway} : forbidden;
+      final closure = importClosure(path, stopAt: stop);
       for (final c in closure.intersection(forbidden)) {
         hits.add('$path -> $c');
       }
@@ -139,23 +141,39 @@ void main() {
     expect(hits, isEmpty, reason: hits.join('\n'));
   });
 
-  test('handoff reaches hosts only through SshSessionPool.execute', () {
-    final other = RegExp(
-      r'\.(openSession|createAndAuthenticateClient|openPty|'
-      r'acquireTunnelClient|appendAuthorizedKeysLine|runPasswordBootstrap|'
-      r'openPasswordBootstrap|startJournalFollow|connectSocket)\(',
-    );
+  test('handoff calls nothing on SshSessionPool but execute', () {
     final hits = <String>[];
     for (final f in allLibFiles()
         .where((f) => RegExp(r'^lib/[^/]+/handoff/').hasMatch(rel(f.path)))) {
-      final src = f.readAsStringSync();
-      for (final m in other.allMatches(src)) {
-        hits.add('${rel(f.path)}: ${m[0]}');
-      }
+      hits.addAll(poolAllowlistHits(rel(f.path), f.readAsStringSync()));
     }
     expect(hits, isEmpty, reason: hits.join('\n'));
     final runner = File(p.join(lib, 'data', 'handoff', 'rollout_runner.dart'));
     expect(runner.readAsStringSync(), contains('_pool.execute('));
+  });
+
+  test('the pool allowlist check catches other members and aliases', () {
+    const ok = '''
+import 'package:kelola/data/ssh/session_pool.dart';
+/// Calls [SshSessionPool.execute] only; pool.disconnect( in a comment is fine.
+class R {
+  R({required SshSessionPool pool}) : _pool = pool;
+  final SshSessionPool _pool;
+  Future<void> go() => _pool.execute(h, probe);
+}
+''';
+    expect(poolAllowlistHits('ok.dart', ok), isEmpty);
+    for (final bad in [
+      'void f(SshSessionPool pool) => pool.disconnect(id);',
+      'void f() => _pool?.closeAll();',
+      'void f() => _pool..execute(a, b)..dropExecClients(id);',
+      'void f() { final p = _pool; p.disconnect(id); }',
+      'void f(SshSessionPool other) => other.disconnect(id);',
+      'void f(Object o) => (o as SshSessionPool).disconnect(id);',
+      'void f() => ref.read(sessionPoolProvider).disconnect(id);',
+    ]) {
+      expect(poolAllowlistHits('bad.dart', bad), isNotEmpty, reason: bad);
+    }
   });
 
   test('handoff presentation calls no signing', () {
@@ -238,3 +256,60 @@ void main() {
 /// SHA-256 of the whitespace-normalised `assertFleetReadOnly` function on main.
 const _assertFleetReadOnlyHash =
     '3afb8e38315e5ca27c35696e492def16ec32325a673e1bfe3348b4bb2735ffbf';
+
+/// Textual allowlist for handoff code's use of SshSessionPool (M60.2: hosts
+/// are reached only through `execute`). Comments and import lines are
+/// dropped, then:
+/// - every member access on `pool` / `_pool` (`.`, `?.`) must be
+///   `execute`, and a cascade (`..`) on it is refused;
+/// - every other `pool` / `_pool` token must be a declaration
+///   (`SshSessionPool pool`) or the `_pool = pool` initializer, so the pool
+///   cannot be copied to another name or passed on;
+/// - `SshSessionPool` may only appear as the type of `pool` / `_pool`;
+/// - a provider read must be followed by `.execute`.
+/// Limits: it reads text, not resolved types, so a pool reached under a name
+/// it never sees (a getter in another file, a dynamic call, a
+/// `noSuchMethod` trick) would pass. It keeps honest code honest; review
+/// still covers deliberate evasion.
+List<String> poolAllowlistHits(String path, String source) {
+  final src = source
+      .replaceAll(RegExp(r'/\*[\s\S]*?\*/'), ' ')
+      .replaceAll(RegExp(r'//[^\n]*'), ' ')
+      .replaceAll(RegExp(r'''^\s*(?:import|export)\s+['"][^'"]*['"][^;]*;''',
+          multiLine: true), ' ');
+  final hits = <String>[];
+  // A cascade (`_pool..execute(…)..other(…)`) hides later members from this
+  // match, so cascades on the pool are refused outright.
+  for (final m in RegExp(r'\b_?pool\s*(\?\.|\.\.?)\s*([A-Za-z_]\w*)')
+      .allMatches(src)) {
+    if (m[1] == '..' || m[2] != 'execute') {
+      hits.add('$path: ${m[0]}');
+    }
+  }
+  for (final m in RegExp(r'\b_?pool\b').allMatches(src)) {
+    final before = src.substring(0, m.start);
+    final after = src.substring(m.end);
+    final declared = RegExp(r'\bSshSessionPool\??\s+$').hasMatch(before);
+    final access = RegExp(r'^\s*(?:\?\.|\.\.?)').hasMatch(after);
+    final initLeft = m[0] == '_pool' && RegExp(r'^\s*=\s*pool\b').hasMatch(after);
+    final initRight = m[0] == 'pool' && RegExp(r'\b_pool\s*=\s*$').hasMatch(before);
+    if (!declared && !access && !initLeft && !initRight) {
+      final end = (m.end + 20).clamp(0, src.length);
+      hits.add('$path: pool used as a value: ${src.substring(m.start, end)}');
+    }
+  }
+  for (final m in RegExp(r'\bSshSessionPool\b').allMatches(src)) {
+    if (!RegExp(r'^\??\s+_?pool\b').hasMatch(src.substring(m.end))) {
+      final end = (m.end + 20).clamp(0, src.length);
+      hits.add('$path: SshSessionPool outside a pool field or parameter: '
+          '${src.substring(m.start, end)}');
+    }
+  }
+  for (final m in RegExp(r'sessionPoolProvider\s*\)\s*(?:\?\.|\.\.?)?\s*(\w*)')
+      .allMatches(src)) {
+    if (m[1] != 'execute') {
+      hits.add('$path: ${m[0]}');
+    }
+  }
+  return hits;
+}
