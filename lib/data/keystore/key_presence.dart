@@ -57,6 +57,20 @@ class KeyPresenceCheck {
     return out;
   }
 
+  /// M60.2: ids of [hosts] that last accepted a key other than [currentFp],
+  /// this phone's key fingerprint. A host with no recorded key (null: never
+  /// reached since the upgrade) is unknown and is not included.
+  Future<Set<String>> hostsTrustingAnotherKey(
+    List<Host> hosts,
+    String currentFp,
+  ) async {
+    return {
+      for (final host in hosts)
+        if (host.trustedKeyFp != null && host.trustedKeyFp != currentFp)
+          host.id,
+    };
+  }
+
   /// For key setup: the failure when [alias] is missing but already in use,
   /// so a new key must not silently take its place. Null otherwise.
   Future<KeyMissingFailure?> missingOrphan(String alias) async {

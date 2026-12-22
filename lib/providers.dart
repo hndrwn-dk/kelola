@@ -102,6 +102,30 @@ final orphanedKeysProvider =
   return {...pool.keyFailureReasons, ...orphaned};
 });
 
+/// M60.2: ids of hosts that last accepted a key other than this phone's
+/// (`trustedKeyFp` known and different). Unknown hosts are left out. Runtime
+/// only; recomputed when hosts or the device key change.
+final hostsTrustingAnotherKeyProvider =
+    FutureProvider<Set<String>>((ref) async {
+  final hosts = await ref.watch(hostsProvider.future);
+  var blob = ref.watch(enrollmentProvider.select((s) => s.publicBlob));
+  if (blob == null) {
+    final stored = await ref.watch(hostRepositoryProvider).loadDeviceKey();
+    if (stored == null) {
+      return const {};
+    }
+    try {
+      blob = Uint8List.fromList(base64Decode(stored.blobB64));
+    } on FormatException {
+      return const {};
+    }
+  }
+  return ref.watch(keyPresenceCheckProvider).hostsTrustingAnotherKey(
+        hosts,
+        OpensshEcdsaP256.fingerprintSha256(blob),
+      );
+});
+
 final appLockPortProvider = Provider<AppLockPort>((ref) {
   return MethodChannelAppLock();
 });
