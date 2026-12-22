@@ -257,6 +257,19 @@ class R {
     expect(rolloutRunHits('x.dart', 'f(p) => p.run(sftp);'), isEmpty);
   });
 
+  test('handoff is free: no ProFeature or isUnlocked in handoff code', () {
+    final files = allLibFiles().where((f) => isHandoffPath(rel(f.path)));
+    expect(files, isNotEmpty);
+    final gate = RegExp(r'\bProFeature\b|\bisUnlocked\b|\bentitlementProvider\b');
+    for (final f in files) {
+      expect(
+        gate.hasMatch(f.readAsStringSync()),
+        isFalse,
+        reason: '${rel(f.path)} must not gate handoff',
+      );
+    }
+  });
+
   test('assertFleetReadOnly is untouched', () {
     final src = File(p.join(lib, 'domain', 'fleet', 'fleet_gate.dart'))
         .readAsStringSync();
