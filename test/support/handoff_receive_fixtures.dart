@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -88,8 +89,9 @@ Future<Uint8List> sealForSession(
   Map<String, RolloutResult> rollout = const {},
   String? toKeyFp,
   DateTime? createdAt,
+  Map<String, Object?> Function(Map<String, Object?> info)? editInfo,
 }) async {
-  final bundle = buildHandoffBundle(
+  var bundle = buildHandoffBundle(
     records: records,
     deviceId: 'old-phone',
     info: HandoffBundleInfo(
@@ -99,6 +101,19 @@ Future<Uint8List> sealForSession(
       rollout: rollout,
     ),
   );
+  if (editInfo != null) {
+    // A file the real builder would refuse to make (a hostile old phone).
+    bundle = VaultPlaintext(
+      deviceId: bundle.deviceId,
+      includeSecrets: bundle.includeSecrets,
+      records: bundle.records,
+      extras: {
+        kHandoffExtrasKey: editInfo(
+          Map<String, Object?>.from(bundle.extras[kHandoffExtrasKey]! as Map),
+        ),
+      },
+    );
+  }
   final sealed = await sealHandoff(
     bundle: bundle,
     newEphPub: SimplePublicKey(session.ephPublic, type: KeyPairType.x25519),
@@ -271,6 +286,9 @@ class FakePresenceSigner extends NoSshSigner {
   int calls = 0;
   final reasons = <String>[];
 
+  /// When set, the prompt stays open until it completes.
+  Completer<void>? hold;
+
   @override
   Future<void> confirmPresence({
     String reason = 'Confirm destructive action',
@@ -278,6 +296,10 @@ class FakePresenceSigner extends NoSshSigner {
     calls++;
     reasons.add(reason);
     events.add('presence');
+    final h = hold;
+    if (h != null) {
+      await h.future;
+    }
     if (refuse) {
       throw Exception('presence cancelled');
     }

@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kelola/domain/handoff/handoff_bundle.dart';
 import 'package:kelola/domain/handoff/handoff_envelope.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
+import 'package:kelola/domain/handoff/ssh_public_key.dart';
 import 'package:kelola/domain/vault/vault.dart';
 
 String _p256KeyPart(int fill) {
@@ -22,7 +24,8 @@ String _p256KeyPart(int fill) {
   return 'ecdsa-sha2-nistp256 ${base64.encode(blob)}';
 }
 
-const _fp = 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+/// The real fingerprint of [_p256KeyPart] (7): the bundle checks it.
+final _fp = sshKeyFingerprint(parseSshPublicKey(_p256KeyPart(7)));
 
 void main() {
   final t = DateTime.utc(2026, 12, 21, 10);
@@ -247,6 +250,30 @@ void main() {
     );
   });
 
+  test('build refuses an oldKeyFp that is not the old key\'s', () {
+    expect(
+      () => buildHandoffBundle(
+        records: records,
+        deviceId: 'd',
+        info: HandoffBundleInfo(
+          oldKey: _p256KeyPart(7),
+          oldLabel: 'x',
+          oldKeyFp: sshKeyFingerprint(parseSshPublicKey(_p256KeyPart(8))),
+          rollout: const {},
+        ),
+      ),
+      throwsArgumentError,
+    );
+  });
+
+  test('the fingerprint is SHA-256 of the blob, base64 without padding', () {
+    expect(_fp, matches(RegExp(r'^SHA256:[A-Za-z0-9+/]{43}$')));
+    expect(
+      _fp,
+      'SHA256:${base64.encode(sha256.convert(parseSshPublicKey(_p256KeyPart(7))).bytes).replaceAll('=', '')}',
+    );
+  });
+
   group('parseHandoffInfo rejects damaged extras', () {
     Map<String, Object?> good() => {
           'oldKey': _p256KeyPart(7),
@@ -266,6 +293,13 @@ void main() {
       expect(info.rollout, {'h1': RolloutResult.added});
     });
 
+    test('a missing oldKeyFp is taken from the old key', () {
+      final info = parseHandoffInfo(
+        withExtras({kHandoffExtrasKey: good()..remove('oldKeyFp')}),
+      );
+      expect(info.oldKeyFp, _fp);
+    });
+
     final cases = <String, Map<String, Object?>>{
       'missing handoff': {},
       'handoff not a map': {kHandoffExtrasKey: 'x'},
@@ -283,6 +317,12 @@ void main() {
       },
       'oldLabel not a string': {kHandoffExtrasKey: good()..['oldLabel'] = 1},
       'oldKeyFp bad': {kHandoffExtrasKey: good()..['oldKeyFp'] = 'MD5:aa'},
+      'oldKeyFp of another key': {
+        kHandoffExtrasKey: good()
+          ..['oldKeyFp'] =
+              sshKeyFingerprint(parseSshPublicKey(_p256KeyPart(8))),
+      },
+      'oldKeyFp not a string': {kHandoffExtrasKey: good()..['oldKeyFp'] = 3},
       'rollout missing': {kHandoffExtrasKey: good()..remove('rollout')},
       'rollout not a map': {kHandoffExtrasKey: good()..['rollout'] = ['added']},
       'rollout unknown name': {

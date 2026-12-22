@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kelola/data/db/database.dart';
 import 'package:kelola/data/handoff/handoff_session_store.dart';
 import 'package:kelola/data/handoff/incoming_handoff_file.dart';
 import 'package:kelola/data/handoff/revoke_runner.dart';
@@ -48,7 +50,10 @@ void main() {
   /// Opens, imports and verifies a file with [ids]. Hosts named `bad…` fail
   /// the login; `ro…` hosts are read-only (the read probe still verifies
   /// them).
-  Future<NewPhoneImport> importAndVerify(List<String> ids) async {
+  Future<NewPhoneImport> importAndVerify(
+    List<String> ids, {
+    Map<String, Object?> Function(Map<String, Object?> info)? editInfo,
+  }) async {
     final s = await sessions.start('Pixel 9');
     var i = 0;
     final bytes = await sealForSession(
@@ -62,6 +67,7 @@ void main() {
           ),
       ],
       rollout: {for (final id in ids) id: RolloutResult.added},
+      editInfo: editInfo,
     );
     final imp = NewPhoneImport(
       sessions: sessions,
@@ -397,5 +403,206 @@ void main() {
   test('Key activity names the verify and revoke actions', () {
     expect(keyActivityActionWords('verify'), 'Check login');
     expect(keyActivityActionWords('revoke'), 'Remove old key');
+  });
+  group('fix round 1', () {
+    test(
+      "a file naming this phone's own key as the old key sends nothing",
+      () async {
+        final imp = await importAndVerify(
+          ['ok'],
+          editInfo: (i) => i
+            ..['oldKey'] = newPhoneKeyPart
+            ..remove('oldKeyFp'),
+        );
+        expect(imp.verifiedHostIds, {'ok'});
+        expect(imp.info!.oldKeyFp, newPhoneFp);
+        await expectLater(
+          imp.revoke(
+            runner(),
+            ['ok'],
+            confirmedToken: 'Pixel 7a',
+            ownKeyPart: newPhoneKeyPart,
+            signer: signer,
+          ),
+          throwsArgumentError,
+        );
+        expect(signer.calls, 0);
+        expect(pool.execCalls, isEmpty);
+      },
+    );
+
+    test('a file whose oldKeyFp is not its old key opens as damaged', () async {
+      final s = await sessions.start('Pixel 9');
+      final bytes = await sealForSession(
+        s,
+        records: [hostRecord('ok')],
+        editInfo: (i) => i..['oldKeyFp'] = newPhoneFp,
+      );
+      final imp = NewPhoneImport(
+        sessions: sessions,
+        vault: phone.vault,
+        hosts: phone.hosts,
+        log: phone.log,
+        now: () => now,
+      );
+      expect(
+        await imp.open(
+          IncomingHandoffFile.fromBytes(bytes),
+          ownKeyFp: newPhoneFp,
+        ),
+        HandoffOpenError.damaged,
+      );
+      expect(imp.isOpen, isFalse);
+    });
+
+    test('events name the old phone by the fingerprint of its key', () async {
+      final imp = await importAndVerify([
+        'ok',
+      ], editInfo: (i) => i..remove('oldKeyFp'));
+      expect(imp.info!.oldKeyFp, oldPhoneFp);
+      await runRevoke(imp, ['ok']);
+      final row = (await phone.log.list()).singleWhere(
+        (r) => r.action == 'revoke',
+      );
+      expect(row.peerKeyFp, oldPhoneFp);
+    });
+
+    for (final change in ['address', 'username', 'port']) {
+      test('a host whose $change changed after the check is refused', () async {
+        final imp = await importAndVerify(['ok', 'moved']);
+        await (phone.db.update(
+          phone.db.hosts,
+        )..where((t) => t.id.equals('moved'))).write(switch (change) {
+          'address' => const HostsCompanion(address: Value('10.9.9.9')),
+          'username' => const HostsCompanion(username: Value('root2')),
+          _ => const HostsCompanion(port: Value(2222)),
+        });
+        expect(imp.isVerified('moved'), isTrue);
+        await expectLater(
+          imp.revoke(
+            runner(),
+            ['ok', 'moved'],
+            confirmedToken: 'Pixel 7a',
+            ownKeyPart: newPhoneKeyPart,
+            signer: signer,
+          ),
+          throwsA(
+            isA<HandoffRevokeHostChanged>().having(
+              (e) => e.hostIds,
+              'hostIds',
+              {'moved'},
+            ),
+          ),
+        );
+        expect(signer.calls, 0);
+        expect(pool.execCalls, isEmpty);
+        // The unchanged host alone still works.
+        await runRevoke(imp, ['ok']);
+        expect(pool.execCalls.map((c) => c.host.id), ['ok']);
+      });
+    }
+
+    test('the changed-host copy says to check again', () {
+      expect(
+        kHandoffHostChangedCopy,
+        'This host changed after the check. Check it again.',
+      );
+    });
+
+    test('a second revoke while one runs is refused', () async {
+      final imp = await importAndVerify(['ok', 'ok2']);
+      // During the presence prompt.
+      signer.hold = Completer<void>();
+      final first = imp.revoke(
+        runner(),
+        ['ok'],
+        confirmedToken: 'Pixel 7a',
+        ownKeyPart: newPhoneKeyPart,
+        signer: signer,
+      );
+      await pumpEventQueue();
+      expect(signer.calls, 1);
+      await expectLater(
+        imp.revoke(
+          runner(),
+          ['ok2'],
+          confirmedToken: 'Pixel 7a',
+          ownKeyPart: newPhoneKeyPart,
+          signer: signer,
+        ),
+        throwsA(isA<HandoffRevokeBusy>()),
+      );
+      expect(signer.calls, 1);
+      signer.hold!.complete();
+      signer.hold = null;
+
+      // While hosts are running.
+      final gate = Completer<RevokeResult>();
+      pool.revoke = (_) => gate.future;
+      final stream = await first;
+      final drained = stream.drain<void>();
+      await pumpEventQueue();
+      expect(pool.execCalls, hasLength(1));
+      await expectLater(
+        imp.revoke(
+          runner(),
+          ['ok2'],
+          confirmedToken: 'Pixel 7a',
+          ownKeyPart: newPhoneKeyPart,
+          signer: signer,
+        ),
+        throwsA(isA<HandoffRevokeBusy>()),
+      );
+      gate.complete(RevokeResult.revoked);
+      await drained;
+
+      // Free again once the run ended.
+      pool.revoke = (_) async => RevokeResult.revoked;
+      await runRevoke(imp, ['ok2']);
+      expect(pool.execCalls.map((c) => c.host.id), ['ok', 'ok2']);
+      expect(signer.calls, 2);
+    });
+
+    test('a refused call leaves revoke free for the next one', () async {
+      final imp = await importAndVerify(['ok']);
+      signer.refuse = true;
+      await expectLater(
+        imp.revoke(
+          runner(),
+          ['ok'],
+          confirmedToken: 'Pixel 7a',
+          ownKeyPart: newPhoneKeyPart,
+          signer: signer,
+        ),
+        throwsA(anything),
+      );
+      signer.refuse = false;
+      await runRevoke(imp, ['ok']);
+      expect(pool.execCalls, hasLength(1));
+    });
+
+    test('a malformed key part never asks for presence', () async {
+      final imp = await importAndVerify(['ok']);
+      for (final own in [
+        '$newPhoneKeyPart\n',
+        '$newPhoneKeyPart me@phone',
+        'command="x" $newPhoneKeyPart',
+        'ssh-rsa ${base64Encode(newPhoneBlob)}',
+      ]) {
+        await expectLater(
+          imp.revoke(
+            runner(),
+            ['ok'],
+            confirmedToken: 'Pixel 7a',
+            ownKeyPart: own,
+            signer: signer,
+          ),
+          throwsArgumentError,
+          reason: own,
+        );
+      }
+      expect(signer.calls, 0);
+      expect(pool.execCalls, isEmpty);
+    });
   });
 }

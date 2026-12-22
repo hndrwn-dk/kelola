@@ -15,6 +15,7 @@ import 'package:kelola/domain/handoff/handoff_bundle.dart';
 import 'package:kelola/domain/handoff/handoff_envelope.dart';
 import 'package:kelola/domain/handoff/handoff_import.dart';
 import 'package:kelola/domain/handoff/handoff_results.dart';
+import 'package:kelola/domain/handoff/handoff_scripts.dart';
 import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/risk/risk_level.dart';
 import 'package:kelola/domain/vault/vault.dart';
@@ -110,6 +111,30 @@ class HandoffRevokeTokenMismatch implements Exception {
   String toString() => 'HandoffRevokeTokenMismatch';
 }
 
+/// [NewPhoneImport.revoke] found that a host's user, address or port on
+/// this phone differs from what the login check reached.
+class HandoffRevokeHostChanged implements Exception {
+  const HandoffRevokeHostChanged(this.hostIds);
+
+  final Set<String> hostIds;
+
+  @override
+  String toString() => 'HandoffRevokeHostChanged(${hostIds.length})';
+}
+
+/// Copy for [HandoffRevokeHostChanged].
+const String kHandoffHostChangedCopy =
+    'This host changed after the check. Check it again.';
+
+/// [NewPhoneImport.revoke] was called while another revoke was still
+/// asking for presence or running.
+class HandoffRevokeBusy implements Exception {
+  const HandoffRevokeBusy();
+
+  @override
+  String toString() => 'HandoffRevokeBusy';
+}
+
 /// Plain words for each revoke outcome on the new phone (§3.11).
 String revokeResultCopy(RevokeResult r) {
   return switch (r) {
@@ -161,6 +186,12 @@ class NewPhoneImport {
   List<HandoffImportedHost> _importedHosts = const [];
   final Map<String, VerifyResult> _verify = {};
   final Map<String, RevokeResult> _revoke = {};
+
+  /// Host id → where the passing login went (user, address, port, jump).
+  final Map<String, String> _verifiedAs = {};
+
+  /// A revoke is between its first check and the end of its run.
+  bool _revokeBusy = false;
 
   /// This phone's device key fingerprint the opened file was sealed to.
   String? _ownKeyFp;
@@ -364,8 +395,10 @@ class NewPhoneImport {
     if (!_imported || info == null) {
       throw StateError('Import before checking hosts');
     }
+    final target = {for (final h in hosts) h.id: _hostTarget(h)};
     for (final h in hosts) {
       _verify.remove(h.id);
+      _verifiedAs.remove(h.id);
     }
     return runner
         .check(
@@ -378,6 +411,10 @@ class NewPhoneImport {
           final result = p.result;
           if (p.state == VerifyState.done && result != null) {
             _verify[p.hostId] = result;
+            final t = target[p.hostId];
+            if (result == VerifyResult.verified && t != null) {
+              _verifiedAs[p.hostId] = t;
+            }
           }
           return p;
         });
@@ -402,7 +439,32 @@ class NewPhoneImport {
     required String ownKeyPart,
     required HardwareSigner signer,
   }) async {
-    final ids = hostIds.toSet();
+    if (_revokeBusy) {
+      throw const HandoffRevokeBusy();
+    }
+    _revokeBusy = true;
+    try {
+      final stream = await _startRevoke(
+        runner,
+        hostIds.toSet(),
+        confirmedToken: confirmedToken,
+        ownKeyPart: ownKeyPart,
+        signer: signer,
+      );
+      return _recordRevoke(stream);
+    } catch (_) {
+      _revokeBusy = false;
+      rethrow;
+    }
+  }
+
+  Future<Stream<RevokeProgress>> _startRevoke(
+    RevokeRunner runner,
+    Set<String> ids, {
+    required String confirmedToken,
+    required String ownKeyPart,
+    required HardwareSigner signer,
+  }) async {
     final info = _info;
     final notVerified = {
       for (final id in ids)
@@ -414,17 +476,33 @@ class NewPhoneImport {
     if (confirmedToken != info.oldLabel) {
       throw const HandoffRevokeTokenMismatch();
     }
-    if (_keyPartFp(ownKeyPart) != _ownKeyFp || ownKeyPart == info.oldKey) {
+    // Both key parts well-formed and different (throws ArgumentError), so a
+    // bad key never reaches the presence prompt.
+    handoffRevokeStdin(info.oldKey, ownKeyPart);
+    final ownFp = _keyPartFp(ownKeyPart);
+    if (ownFp == null || ownFp != _ownKeyFp) {
       throw ArgumentError('ownKeyPart is not this phone\'s key');
+    }
+    // Compared by the decoded blob, not the text: the old key must not be
+    // this phone's own key in another spelling.
+    if (_keyPartFp(info.oldKey) == ownFp) {
+      throw ArgumentError('the old key is this phone\'s key');
     }
     final byId = {for (final h in await _hosts.list()) h.id: h};
     final hosts = <Host>[];
+    final changed = <String>{};
     for (final id in ids) {
       final h = byId[id];
       if (h == null) {
         throw HandoffRevokeNotVerified({id});
       }
+      if (_verifiedAs[id] != _hostTarget(h)) {
+        changed.add(id);
+      }
       hosts.add(h);
+    }
+    if (changed.isNotEmpty) {
+      throw HandoffRevokeHostChanged(changed);
     }
     await requireDestructivePresence(
       signer,
@@ -434,21 +512,29 @@ class NewPhoneImport {
     for (final id in ids) {
       _revoke.remove(id);
     }
-    return runner
-        .revoke(
-          hosts: hosts,
-          oldKeyPart: info.oldKey,
-          newKeyPart: ownKeyPart,
-          peerLabel: info.oldLabel,
-          peerKeyFp: info.oldKeyFp,
-        )
-        .map((p) {
-          final result = p.result;
-          if (p.state == RevokeState.done && result != null) {
-            _revoke[p.hostId] = result;
-          }
-          return p;
-        });
+    return runner.revoke(
+      hosts: hosts,
+      oldKeyPart: info.oldKey,
+      newKeyPart: ownKeyPart,
+      peerLabel: info.oldLabel,
+      peerKeyFp: info.oldKeyFp,
+    );
+  }
+
+  /// Keeps each result and frees [revoke] when the run ends or the
+  /// listener cancels.
+  Stream<RevokeProgress> _recordRevoke(Stream<RevokeProgress> s) async* {
+    try {
+      await for (final p in s) {
+        final result = p.result;
+        if (p.state == RevokeState.done && result != null) {
+          _revoke[p.hostId] = result;
+        }
+        yield p;
+      }
+    } finally {
+      _revokeBusy = false;
+    }
   }
 
   /// Drops the opened plaintext and the code confirmation.
@@ -461,6 +547,11 @@ class NewPhoneImport {
     }
   }
 }
+
+/// Where a login to [h] goes. A verified host is revoked only while this
+/// still matches.
+String _hostTarget(Host h) =>
+    '${h.username}@${h.address}:${h.port} via ${h.jumpHostId ?? '-'}';
 
 /// `SHA256:…` of an OpenSSH `type base64` key part, or null when it does
 /// not parse.

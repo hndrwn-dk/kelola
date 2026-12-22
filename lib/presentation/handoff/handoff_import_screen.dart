@@ -351,6 +351,12 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
     } on HandoffRevokeNotVerified {
       _snack('Only hosts checked in this session can be changed.');
       return;
+    } on HandoffRevokeHostChanged {
+      _snack(kHandoffHostChangedCopy);
+      return;
+    } on HandoffRevokeBusy {
+      // A revoke is already running; its rows show the progress.
+      return;
     } catch (_) {
       _snack('Not confirmed. Nothing was sent.');
       return;
