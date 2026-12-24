@@ -284,6 +284,10 @@ class _WorkloadsScreenState extends ConsumerState<WorkloadsScreen> {
         ),
       ),
     );
+    // A restart replaces every pod it touched.
+    if (mounted) {
+      await _load();
+    }
   }
 
   Widget _body() {
@@ -321,16 +325,18 @@ class _WorkloadsScreenState extends ConsumerState<WorkloadsScreen> {
               if (host == null || facts == null) {
                 return;
               }
+              var changed = false;
               final deleted = await Navigator.of(context).push<bool>(
                 MaterialPageRoute<bool>(
                   builder: (_) => WorkloadDetailScreen(
                     host: host,
                     facts: facts,
                     workload: row,
+                    onChanged: () => changed = true,
                   ),
                 ),
               );
-              if (deleted == workloadDeleted && mounted) {
+              if ((deleted == workloadDeleted || changed) && mounted) {
                 await _load();
               }
             },

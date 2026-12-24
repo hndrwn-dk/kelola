@@ -27,7 +27,7 @@ class WorkloadHomeSummary {
   /// Pods whose container (or init container) is in CrashLoopBackOff.
   final int crashLoopCount;
 
-  /// Pods with at least [kRestartWarn] restarts.
+  /// Pods with at least [kRestartWarn] restarts, the last one recent.
   final int restartingCount;
 
   factory WorkloadHomeSummary.from(
@@ -111,6 +111,7 @@ int _healthRank(HealthStatus h) {
 
 /// null when no CoreDNS-shaped pod is in the inventory. M48: OpenShift runs
 /// `dns-default-*` pods in `openshift-dns` instead of CoreDNS in kube-system.
+/// Pods on their way out are ignored; if nothing else is left, not ready.
 bool? coreDnsReadyFromWorkloads(List<K8sWorkload> rows) {
   final dns = [
     for (final row in rows)
@@ -124,9 +125,11 @@ bool? coreDnsReadyFromWorkloads(List<K8sWorkload> rows) {
   if (dns.isEmpty) {
     return null;
   }
-  return dns.every(
-    (p) =>
-        !p.notReady &&
-        (p.health == HealthStatus.healthy || p.readyButRestarting),
-  );
+  final staying = dns.where((p) => !p.terminating);
+  return staying.isNotEmpty &&
+      staying.every(
+        (p) =>
+            !p.notReady &&
+            (p.health == HealthStatus.healthy || p.readyButRestarting),
+      );
 }

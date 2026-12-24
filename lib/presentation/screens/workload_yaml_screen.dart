@@ -99,7 +99,7 @@ class _WorkloadYamlScreenState extends ConsumerState<WorkloadYamlScreen> {
         facts: widget.facts,
       );
       if (mounted) {
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(true);
       }
     } on ReadOnlyViolation {
       setState(() => _error = 'This host is read-only.');

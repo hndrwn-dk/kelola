@@ -4,6 +4,7 @@ import 'package:kelola/design/kelola_components.dart';
 import 'package:kelola/design/kelola_theme.dart';
 import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/hosts/host.dart';
+import 'package:kelola/domain/k8s/cluster_policy.dart';
 import 'package:kelola/domain/k8s/cluster_resources.dart';
 import 'package:kelola/domain/entitlement/entitlement.dart';
 import 'package:kelola/domain/k8s/service_forward.dart';
@@ -309,7 +310,12 @@ class K8sClaimDetailScreen extends ConsumerWidget {
         const SizedBox(height: 10),
         const SectionSlab('Mounted by'),
         if (pods.isEmpty)
-          K8sQuietNote('Not mounted by any pod.')
+          K8sQuietNote(
+            podSpecsRead(snapshot.workloads)
+                ? 'Not mounted by any pod.'
+                : 'Not checked: this read has no pod specs, so a pod may be '
+                      'using this claim.',
+          )
         else
           for (final p in pods) ...[
             ServiceRow(

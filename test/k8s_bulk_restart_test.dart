@@ -128,7 +128,7 @@ void main() {
       expect(find.text('pod web-abc'), findsNothing);
       expect(find.text('job migrate'), findsNothing);
       expect(
-        find.textContaining("rollout restart 'deployment/api'"),
+        find.textContaining('kubectl -n shop rollout restart deployment/api'),
         findsOneWidget,
       );
       expect(find.text('Restart 3'), findsOneWidget);

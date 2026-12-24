@@ -1086,6 +1086,7 @@ class _KubernetesHomeScreenState extends ConsumerState<KubernetesHomeScreen> {
         final missing =
             findings.where((f) => f.health == HealthStatus.failed).length;
         final hygiene = findings.length - missing;
+        final clear = configClearLine(_inv.rows, inv);
         final rows = _findingRows(findings);
         return [
           _pills([
@@ -1101,11 +1102,11 @@ class _KubernetesHomeScreenState extends ConsumerState<KubernetesHomeScreen> {
           ]),
           const SizedBox(height: 10),
           if (rows.isEmpty)
-            K8sQuietNote('Refs resolve; requests, limits and probes set')
+            K8sQuietNote(clear)
           else
             K8sRows(rows: rows, limit: 3),
           _allButton('All config findings', 'Configuration', rows,
-              emptyCopy: 'No configuration findings.'),
+              emptyCopy: clear),
         ];
       },
     );
@@ -1118,6 +1119,7 @@ class _KubernetesHomeScreenState extends ConsumerState<KubernetesHomeScreen> {
       error: _securityError,
       build: (sec) {
         final findings = securityFindings(_inv.rows, sec);
+        final specsRead = podSpecsRead(_inv.rows);
         final rows = _findingRows(findings);
         return [
           _pills([
@@ -1135,12 +1137,17 @@ class _KubernetesHomeScreenState extends ConsumerState<KubernetesHomeScreen> {
               (label: '${findings.length} findings', alert: true),
           ]),
           const SizedBox(height: 10),
-          if (rows.isEmpty)
-            K8sQuietNote('No privileged or open findings')
-          else
-            K8sRows(rows: rows, limit: 3),
+          if (rows.isNotEmpty) K8sRows(rows: rows, limit: 3),
+          // Beside the rows too: NetworkPolicy and cluster-admin findings do
+          // not mean the pods were looked at.
+          if (!specsRead)
+            K8sQuietNote(podSpecsNotCheckedLine)
+          else if (rows.isEmpty)
+            K8sQuietNote('No privileged or open findings'),
           _allButton('All security findings', 'Security', rows,
-              emptyCopy: 'No security findings.'),
+              emptyCopy: specsRead
+                  ? 'No security findings.'
+                  : podSpecsNotCheckedLine),
         ];
       },
     );

@@ -21,21 +21,24 @@ Map<String, dynamic> _rowAsJson(Map<String, String> r) {
     List<String> ready = const [],
     List<String> waiting = const [],
     List<String> terminated = const [],
+    List<String> started = const [],
   }) {
     final len = [
       counts.length,
       ready.length,
       waiting.length,
       terminated.length,
+      started.length,
     ].reduce((a, b) => a > b ? a : b);
     return [
       for (var i = 0; i < len; i++)
         {
           if (i < ready.length) 'ready': ready[i] == 'true',
           if (i < counts.length) 'restartCount': int.tryParse(counts[i]) ?? 0,
-          if (i < waiting.length)
+          if (i < waiting.length || i < started.length)
             'state': {
-              'waiting': {'reason': waiting[i]},
+              if (i < waiting.length) 'waiting': {'reason': waiting[i]},
+              if (i < started.length) 'running': {'startedAt': started[i]},
             },
           if (i < terminated.length)
             'lastState': {
@@ -47,7 +50,11 @@ Map<String, dynamic> _rowAsJson(Map<String, String> r) {
 
   return {
     'kind': r['A'],
-    'metadata': {'namespace': r['B'], 'name': r['C']},
+    'metadata': {
+      'namespace': r['B'],
+      'name': r['C'],
+      if (r['T']!.isNotEmpty) 'deletionTimestamp': r['T'],
+    },
     'spec': {'replicas': n('D'), 'completions': n('I')}
       ..removeWhere((_, v) => v == null),
     'status': <String, dynamic>{
@@ -64,6 +71,7 @@ Map<String, dynamic> _rowAsJson(Map<String, String> r) {
         ready: list('N'),
         waiting: list('P'),
         terminated: list('Q'),
+        started: list('U'),
       ),
       'initContainerStatuses': statuses(
         counts: list('R'),
@@ -73,7 +81,9 @@ Map<String, dynamic> _rowAsJson(Map<String, String> r) {
   };
 }
 
-WorkloadInventory parseWorkloadList(String stdout) {
+/// [now] dates a pod's last restart; it is a test seam for the wall clock.
+WorkloadInventory parseWorkloadList(String stdout, {DateTime? now}) {
+  final at = now ?? DateTime.now();
   if (stdout.contains('---NO_KUBECTL---')) {
     return const WorkloadInventory(rows: [], missingKubectl: true);
   }
@@ -81,7 +91,7 @@ WorkloadInventory parseWorkloadList(String stdout) {
     return WorkloadInventory(
       rows: [
         for (final r in parseCustomColumns(stdout, kWorkloadReaderColumns))
-          ?_item(_rowAsJson(r)),
+          ?_item(_rowAsJson(r), at),
       ],
     );
   }
@@ -91,7 +101,7 @@ WorkloadInventory parseWorkloadList(String stdout) {
   }
   final items = decoded['items'];
   if (items is! List) {
-    final single = _item(decoded);
+    final single = _item(decoded, at);
     return WorkloadInventory(rows: [?single]);
   }
   final rows = <K8sWorkload>[];
@@ -99,7 +109,7 @@ WorkloadInventory parseWorkloadList(String stdout) {
     if (item is! Map) {
       continue;
     }
-    final row = _item(Map<String, dynamic>.from(item));
+    final row = _item(Map<String, dynamic>.from(item), at);
     if (row != null) {
       rows.add(row);
     }
@@ -107,7 +117,7 @@ WorkloadInventory parseWorkloadList(String stdout) {
   return WorkloadInventory(rows: rows);
 }
 
-K8sWorkload? _item(Map<String, dynamic> raw) {
+K8sWorkload? _item(Map<String, dynamic> raw, DateTime now) {
   final kind = parseK8sKind(raw['kind'] as String?);
   if (kind == null) {
     return null;
@@ -120,17 +130,22 @@ K8sWorkload? _item(Map<String, dynamic> raw) {
   }
   final spec = _map(raw['spec']);
   final status = _map(raw['status']);
-  final rollup = _rollup(kind, spec, status);
+  final pod = kind == K8sKind.pod;
+  final settled = pod && _restartsSettled(status, now);
+  final terminating = pod && meta['deletionTimestamp'] != null;
+  final rollup = _rollup(kind, spec, status, settled: settled);
   return K8sWorkload(
     kind: kind,
     namespace: ns,
     name: name,
     ready: rollup.ready,
     desired: rollup.desired,
-    phase: rollup.phase,
-    health: rollup.health,
-    restarts: kind == K8sKind.pod ? _podRestarts(status) : 0,
-    podPhase: kind == K8sKind.pod ? status['phase'] as String? ?? '' : '',
+    phase: terminating ? 'Terminating' : rollup.phase,
+    health: terminating ? HealthStatus.unknown : rollup.health,
+    restarts: pod ? _podRestarts(status) : 0,
+    podPhase: pod ? status['phase'] as String? ?? '' : '',
+    terminating: terminating,
+    restartsSettled: settled,
     config: _podConfig(kind, meta, spec),
   );
 }
@@ -205,6 +220,27 @@ int _podRestarts(Map<String, dynamic> status) {
   return total;
 }
 
+/// Every container is ready and started more than [kRestartSettled] ago. A
+/// missing or unreadable start time says nothing, so it is not settled.
+bool _restartsSettled(Map<String, dynamic> status, DateTime now) {
+  final list = status['containerStatuses'];
+  if (list is! List || list.isEmpty) {
+    return false;
+  }
+  for (final c in list) {
+    if (c is! Map || c['ready'] != true) {
+      return false;
+    }
+    final started = DateTime.tryParse(
+      '${_map(_map(c['state'])['running'])['startedAt']}',
+    );
+    if (started == null || now.difference(started) < kRestartSettled) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /// `OOMKilled` / `Error` from the last terminated container, if any.
 String _lastTerminatedReason(Map<String, dynamic> status) {
   final list = status['containerStatuses'];
@@ -225,8 +261,9 @@ String _lastTerminatedReason(Map<String, dynamic> status) {
 }
 
 ({int ready, int desired, String phase, HealthStatus health}) _podRollup(
-  Map<String, dynamic> status,
-) {
+  Map<String, dynamic> status, {
+  required bool settled,
+}) {
   final phase = status['phase'] as String? ?? '';
   final containers = status['containerStatuses'];
   var ready = 0;
@@ -271,7 +308,10 @@ String _lastTerminatedReason(Map<String, dynamic> status) {
     health = switch (phase) {
       'Pending' => HealthStatus.warning,
       'Succeeded' => HealthStatus.healthy,
-      'Running' => ready == desired && desired > 0 && restarts < kRestartWarn
+      'Running' =>
+        ready == desired &&
+                desired > 0 &&
+                (restarts < kRestartWarn || settled)
           ? HealthStatus.healthy
           : HealthStatus.warning,
       _ => HealthStatus.unknown,
@@ -300,11 +340,12 @@ String _lastTerminatedReason(Map<String, dynamic> status) {
 ({int ready, int desired, String phase, HealthStatus health}) _rollup(
   K8sKind kind,
   Map<String, dynamic> spec,
-  Map<String, dynamic> status,
-) {
+  Map<String, dynamic> status, {
+  required bool settled,
+}) {
   switch (kind) {
     case K8sKind.pod:
-      return _podRollup(status);
+      return _podRollup(status, settled: settled);
     case K8sKind.daemonSet:
       final desired = _int(status['desiredNumberScheduled']) ?? 0;
       final ready = _int(status['numberReady']) ?? 0;

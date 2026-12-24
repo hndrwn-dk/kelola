@@ -21,6 +21,7 @@ import 'package:kelola/domain/k8s/workload_view.dart';
 import 'package:kelola/domain/probes/cluster_resource_probes.dart';
 import 'package:kelola/domain/probes/probe.dart';
 import 'package:kelola/domain/probes/probe_scope.dart';
+import 'package:kelola/domain/probes/workload_action_probe.dart';
 import 'package:kelola/domain/probes/workload_logs_probe.dart';
 import 'package:kelola/domain/probes/workload_probes.dart';
 import 'package:kelola/domain/probes/workload_yaml_probe.dart';
@@ -242,6 +243,75 @@ void main() {
     expect(pool.probes.whereType<WorkloadLogsProbe>(), hasLength(1));
   });
 
+  testWidgets('a CronJob offers no Logs, which kubectl cannot read',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    pool.inventory = const WorkloadInventory(
+      rows: [
+        K8sWorkload(
+          kind: K8sKind.cronJob,
+          namespace: 'prod',
+          name: 'backup',
+          ready: 0,
+          desired: 0,
+        ),
+      ],
+    );
+    await pumpWorkloads(
+      tester,
+      facts: HostFacts.undiscovered.copyWith(runtimes: const ['kubectl']),
+    );
+    await tester.tap(find.text('prod/backup'));
+    await tester.pumpAndSettle();
+    expect(find.text('YAML'), findsOneWidget);
+    expect(find.text('Logs'), findsNothing);
+  });
+
+  testWidgets('scaling re-reads the count, and the list behind it',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    K8sWorkload web(int ready, int desired) => K8sWorkload(
+      kind: K8sKind.deployment,
+      namespace: 'prod',
+      name: 'web',
+      ready: ready,
+      desired: desired,
+      health: HealthStatus.healthy,
+    );
+    pool.inventory = WorkloadInventory(rows: [web(1, 1)]);
+    await pumpWorkloads(
+      tester,
+      facts: HostFacts.undiscovered.copyWith(runtimes: const ['kubectl']),
+    );
+    await tester.tap(find.text('prod/web'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('deploy · 1/1'), findsOneWidget);
+    expect(pool.probes.whereType<WorkloadGetProbe>(), isEmpty);
+
+    pool.fresh = web(0, 0);
+    pool.inventory = WorkloadInventory(rows: [web(0, 0)]);
+    await tester.ensureVisible(find.text('Scale down'));
+    await tester.tap(find.text('Scale down'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('scale'));
+    await tester.pumpAndSettle();
+    // Not "1/0": both numbers come from the cluster.
+    expect(find.textContaining('deploy · 0/0'), findsOneWidget);
+    expect(pool.probes.whereType<WorkloadGetProbe>(), hasLength(1));
+    expect(pool.probes.whereType<WorkloadListProbe>(), hasLength(1));
+
+    tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+    await tester.pumpAndSettle();
+    expect(pool.probes.whereType<WorkloadListProbe>(), hasLength(2));
+    expect(find.textContaining('deploy · 0/0'), findsOneWidget);
+  });
+
   test('workloads UI never re-detects kubectl or uses fleet', () {
     final list = File('lib/presentation/screens/workloads_screen.dart')
         .readAsStringSync();
@@ -293,6 +363,7 @@ class _WorkloadPool extends SshSessionPool {
   List<K8sTopRow> top = const [];
   String logs = '';
   String yaml = 'kind: Deployment\nmetadata:\n  name: web\n  namespace: prod\n';
+  K8sWorkload? fresh;
   final probes = <Probe<dynamic>>[];
   final scopes = <ProbeScope>[];
 
@@ -340,6 +411,12 @@ class _WorkloadPool extends SshSessionPool {
           current: true,
         ),
       ] as T;
+    }
+    if (probe is WorkloadGetProbe) {
+      return fresh as T;
+    }
+    if (probe is WorkloadActionProbe) {
+      return 'ok' as T;
     }
     if (probe is WorkloadLogsProbe) {
       return logs as T;

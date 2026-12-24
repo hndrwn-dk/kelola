@@ -44,17 +44,17 @@ void main() {
   group('M52d: the workload list read through sudo', () {
     // kubectl prints a header per kind; `<none>` for a field a kind lacks.
     const table = '''
-A          B        C        D      E      F      G      H      I      J      K      L                M         N            O     P                  Q          R      S
-Deployment shop     web      3      3      2      <none> <none> <none> <none> <none> <none>           <none>    <none>       <none> <none>            <none>     <none> <none>
-Deployment shop     idle     0      <none> <none> <none> <none> <none> <none> <none> <none>           <none>    <none>       <none> <none>            <none>     <none> <none>
+A          B        C        D      E      F      G      H      I      J      K      L                M         N            O     P                  Q          R      S      T      U
+Deployment shop     web      3      3      2      <none> <none> <none> <none> <none> <none>           <none>    <none>       <none> <none>            <none>     <none> <none> <none> <none>
+Deployment shop     idle     0      <none> <none> <none> <none> <none> <none> <none> <none>           <none>    <none>       <none> <none>            <none>     <none> <none> <none> <none>
 
-A          B        C        D      E      F      G      H      I      J      K      L                M         N            O     P                  Q          R      S
-DaemonSet  kube     fluent   <none> <none> <none> 3      3      <none> <none> <none> <none>           <none>    <none>       <none> <none>            <none>     <none> <none>
-Job        shop     migrate  <none> <none> <none> <none> <none> 1      <none> 1      <none>           <none>    <none>       <none> <none>            <none>     <none> <none>
-CronJob    shop     backup   <none> <none> <none> <none> <none> <none> <none> <none> backup-1,backup-2 <none>    <none>       <none> <none>            <none>     <none> <none>
-Pod        shop     web-a    <none> <none> <none> <none> <none> <none> <none> <none> <none>           Running   true,true    0,6   <none>             OOMKilled  <none> <none>
-Pod        shop     web-b    <none> <none> <none> <none> <none> <none> <none> <none> <none>           Pending   false        0     CrashLoopBackOff   <none>     2      <none>
-Pod        shop     init-c   <none> <none> <none> <none> <none> <none> <none> <none> <none>           Pending   false        0     <none>             <none>     1      ErrImagePull
+A          B        C        D      E      F      G      H      I      J      K      L                M         N            O     P                  Q          R      S      T      U
+DaemonSet  kube     fluent   <none> <none> <none> 3      3      <none> <none> <none> <none>           <none>    <none>       <none> <none>            <none>     <none> <none> <none> <none>
+Job        shop     migrate  <none> <none> <none> <none> <none> 1      <none> 1      <none>           <none>    <none>       <none> <none>            <none>     <none> <none> <none> <none>
+CronJob    shop     backup   <none> <none> <none> <none> <none> <none> <none> <none> backup-1,backup-2 <none>    <none>       <none> <none>            <none>     <none> <none> <none> <none>
+Pod        shop     web-a    <none> <none> <none> <none> <none> <none> <none> <none> <none>           Running   true,true    0,6   <none>             OOMKilled  <none> <none> <none> <none>
+Pod        shop     web-b    <none> <none> <none> <none> <none> <none> <none> <none> <none>           Pending   false        0     CrashLoopBackOff   <none>     2      <none> <none> <none>
+Pod        shop     init-c   <none> <none> <none> <none> <none> <none> <none> <none> <none>           Pending   false        0     <none>             <none>     1      ErrImagePull <none> <none>
 Pod        shop     short
 ''';
 
@@ -91,7 +91,7 @@ Pod        shop     short
     });
 
     test('junk never throws', () {
-      for (final bad in ['', 'A B C', 'A B C D E F G H I J K L M N O P Q R S\nx']) {
+      for (final bad in ['', 'A B C', 'A B C D E F G H I J K L M N O P Q R S T U\nx']) {
         expect(parseWorkloadList(bad).rows, isEmpty, reason: bad);
       }
     });

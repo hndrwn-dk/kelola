@@ -64,6 +64,8 @@ const kWorkloadReaderColumns = [
   ('Q', '.status.containerStatuses[*].lastState.terminated.reason'),
   ('R', '.status.initContainerStatuses[*].restartCount'),
   ('S', '.status.initContainerStatuses[*].state.waiting.reason'),
+  ('T', '.metadata.deletionTimestamp'),
+  ('U', '.status.containerStatuses[*].state.running.startedAt'),
 ];
 
 /// `--output=custom-columns=…` for [kWorkloadReaderColumns].

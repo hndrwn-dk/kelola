@@ -12,6 +12,6 @@ void main() {
     final list = File(
       'lib/presentation/screens/workloads_screen.dart',
     ).readAsStringSync();
-    expect(list, contains('if (deleted == workloadDeleted && mounted)'));
+    expect(list, contains('if ((deleted == workloadDeleted || changed) && mounted)'));
   });
 }

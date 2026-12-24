@@ -211,6 +211,34 @@ bool containerHygieneOk(K8sWorkload row, K8sContainerConfig c) {
       !_floatingTag(c.image);
 }
 
+/// Whether the workload read carried pod specs. The read-only account's read
+/// leaves them out (M52e), and a failed read has no rows. Without them
+/// [configFindings], the pod part of [securityFindings] and "mounted by" have
+/// nothing to look at, so an empty result is not an all-clear.
+bool podSpecsRead(List<K8sWorkload> rows) => rows.any((r) => r.config != null);
+
+/// Shown instead of an all-clear when [podSpecsRead] is false.
+const podSpecsNotCheckedLine =
+    'Pod settings not checked: this read has no pod specs';
+
+/// Line under the Configuration pills when there are no findings.
+String configClearLine(
+  List<K8sWorkload> rows,
+  K8sConfigInventory inventory,
+) {
+  if (!podSpecsRead(rows)) {
+    return podSpecsNotCheckedLine;
+  }
+  final unread = [
+    if (!inventory.configMapsReadable) 'ConfigMap',
+    if (!inventory.secretsReadable) 'Secret',
+  ];
+  return unread.isEmpty
+      ? 'Refs resolve; requests, limits and probes set'
+      : 'Requests, limits and probes set; '
+            '${unread.join(' and ')} refs not checked';
+}
+
 /// Missing ConfigMap/Secret refs (failed) and resource / probe / image
 /// hygiene (warning), one finding per workload. Pods owned by a controller
 /// are skipped; their owner carries the same template.
@@ -307,11 +335,12 @@ List<K8sFinding> securityFindings(
   final out = <K8sFinding>[];
   final workloadNamespaces = <String>{};
   for (final row in rows) {
+    // Needs no pod spec, so it holds for the read-only account too.
+    workloadNamespaces.add(row.namespace);
     final config = row.config;
     if (config == null || config.ownedByController) {
       continue;
     }
-    workloadNamespaces.add(row.namespace);
     final issues = <String>[
       for (final c in config.containers)
         if (c.privileged) 'privileged: ${c.name}',

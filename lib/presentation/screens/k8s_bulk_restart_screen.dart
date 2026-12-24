@@ -245,7 +245,7 @@ class _K8sBulkRestartScreenState extends ConsumerState<K8sBulkRestartScreen> {
     final command = WorkloadActionProbe(
       workload: w,
       verb: WorkloadVerb.restart,
-    ).command(widget.facts);
+    ).shownCommand(widget.facts);
     return ServiceRow(
       risk: RiskLevel.mutate,
       status: switch (state) {
