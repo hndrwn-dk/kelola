@@ -43,9 +43,47 @@ One hardware key per phone, reused for every host. That is intentional.
 | Kelola sudo rules (`/etc/sudoers.d/kelola`, set up once with the sudo password) | Working |
 | Encrypted vault sync (file free; LAN and host SFTP are Pro on Play builds) | Working; Argon2id + AES-256-GCM, no device key in the vault |
 | App lock | Working |
-| Kubernetes workloads | Working; read, restart/scale/delete, logs, one-shot exec via host kubectl |
+| Kubernetes, through the host's `kubectl`, `k3s kubectl` or `oc` | Working; workloads, networking, storage, config names, security findings. See [Kubernetes coverage](#kubernetes-coverage) |
+| OpenShift cluster health and Argo CD applications | Read-only |
 | Service lenses: nginx and Apache httpd (vhosts, certificate expiry, error log, status codes, config-tested reload) | Working; detection feeds a dashboard STACK section and fleet service filter pills |
 
+## Kubernetes coverage
+
+Kelola covers a chosen set of Kubernetes objects, not the whole API. "View"
+means a list or a detail screen. Everything runs through the CLI already on
+the host.
+
+| Object | View | Change |
+|---|---|---|
+| Deployment, StatefulSet | List, describe, events, usage, logs, YAML, rollout history | Restart, scale by one, apply YAML, delete |
+| DaemonSet | List, describe, events, usage, logs, YAML, rollout history | Restart, apply YAML, delete |
+| Pod | List, describe, events, usage, logs, YAML | One-shot exec, apply YAML, delete |
+| Job | List, describe, events, usage, logs, YAML | Apply YAML, delete |
+| CronJob | List, describe, events, usage, YAML; logs are on its Jobs | Apply YAML, delete |
+| Service (ClusterIP, headless, NodePort, LoadBalancer, ExternalName) | List, ports, endpoints | Port-forward a TCP port (Pro on Play builds) |
+| Resource requests, limits, probes, privileged containers | Findings per workload ¹ | No |
+| PersistentVolume, PersistentVolumeClaim | List, detail | No |
+| ConfigMap, Secret | Counts, and references that point to a missing one ¹; values never leave the host | No |
+| NetworkPolicy | How many namespaces have one, and which have none ¹ | No |
+| ServiceAccount, ClusterRoleBinding | Count, and who has cluster-admin | No |
+| Node | Ready state, version, pressure | No |
+| Event | Recent warnings across the cluster | No |
+| OpenShift ClusterVersion, ClusterOperator, MachineConfigPool, CSR | Health | No |
+| Argo CD Application | Sync and health | No |
+
+¹ Needs the login's own kubeconfig. The optional read-only account does not
+read pod specs, so these findings stay empty with it.
+
+Restarting a whole namespace, one workload at a time, is Pro on Play builds.
+Delete and apply ask for the object's name and a fresh biometric check. Logs
+are the last 80 lines.
+
+**Not supported yet:** Ingress and IngressClass, Gateway API, OpenShift Route,
+HorizontalPodAutoscaler, PodDisruptionBudget, ReplicaSet as its own list,
+ResourceQuota, LimitRange, StorageClass, Role, RoleBinding and ClusterRole,
+other custom resources, creating or deleting a namespace, cordon and drain,
+rollback, running a CronJob now, interactive exec, live log streaming, and
+Helm releases.
 
 ## Screenshots
 

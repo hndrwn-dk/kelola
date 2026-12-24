@@ -27,18 +27,25 @@ class WorkloadActionProbe extends Probe<String> {
     WorkloadVerb.delete => 'Deleted ${workload.title}',
   };
 
-  @override
-  String command(HostFacts facts) {
+  String get _args {
     final ns = shellSingleQuote(workload.namespace);
     final res = shellSingleQuote('${workload.kind.resource}/${workload.name}');
-    final args = switch (verb) {
+    return switch (verb) {
       WorkloadVerb.restart => '-n $ns rollout restart $res',
       WorkloadVerb.scale =>
         '-n $ns scale $res --replicas=${replicas ?? workload.desired}',
       WorkloadVerb.delete => '-n $ns delete $res --wait=false',
     };
-    return kubectlOnce(facts, args);
   }
+
+  @override
+  String command(HostFacts facts) => kubectlOnce(facts, _args);
+
+  /// [command] as an operator would type it, for a row to show: no reach
+  /// check around it, and no quotes (Kubernetes names never need them).
+  /// Display only; never run it.
+  String shownCommand(HostFacts facts) =>
+      '${kubectlBin(facts) ?? 'kubectl'} ${_args.replaceAll("'", '')}';
 
   @override
   String parse(String stdout, String stderr, int exitCode) {

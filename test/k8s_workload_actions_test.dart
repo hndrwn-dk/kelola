@@ -34,7 +34,7 @@ void main() {
     expect(workloadCanScale(K8sKind.statefulSet), isTrue);
     expect(workloadCanScale(K8sKind.daemonSet), isFalse);
     expect(workloadCanDelete(K8sKind.job), isTrue);
-    expect(workloadCanLogs(K8sKind.cronJob), isTrue);
+    expect(workloadCanLogs(K8sKind.cronJob), isFalse);
     expect(workloadCanExec(K8sKind.pod), isTrue);
     expect(workloadCanExec(K8sKind.deployment), isFalse);
     expect(nextScaleUp(3), 4);

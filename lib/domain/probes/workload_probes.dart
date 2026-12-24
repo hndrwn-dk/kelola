@@ -40,6 +40,46 @@ class WorkloadListProbe extends Probe<WorkloadInventory> {
   Duration get timeout => const Duration(seconds: 30);
 }
 
+/// One workload again, for the detail screen after a change. Null when the
+/// read gave no such object.
+class WorkloadGetProbe extends Probe<K8sWorkload?> {
+  const WorkloadGetProbe({
+    required this.kind,
+    required this.namespace,
+    required this.name,
+  });
+
+  final K8sKind kind;
+  final String namespace;
+  final String name;
+
+  @override
+  String get auditTitle => 'Read $name';
+
+  @override
+  String command(HostFacts facts) {
+    if (kubectlFlavor(facts) == KubectlFlavor.none) {
+      return 'echo ---NO_KUBECTL---';
+    }
+    final get =
+        'get ${shellSingleQuote('${kind.resource}/$name')} '
+        '--namespace=${shellSingleQuote(namespace)}';
+    // M52e: named columns only through the reader, as in [WorkloadListProbe].
+    return 'LC_ALL=C ${kubectlRead(facts, '$get --output=json', readerArgs: '$get ${shellSingleQuote(kWorkloadReaderOutput)}')}';
+  }
+
+  @override
+  K8sWorkload? parse(String stdout, String stderr, int exitCode) {
+    return parseWorkloadList(stdout).rows.firstOrNull;
+  }
+
+  @override
+  bool get needsSudo => false;
+
+  @override
+  RiskLevel get risk => RiskLevel.read;
+}
+
 class WorkloadDescribeProbe extends Probe<String> {
   const WorkloadDescribeProbe({
     required this.kind,

@@ -32,12 +32,17 @@ class WorkloadDetailScreen extends ConsumerStatefulWidget {
     required this.host,
     required this.facts,
     required this.workload,
+    this.onChanged,
     this.now,
   });
 
   final Host host;
   final HostFacts facts;
   final K8sWorkload workload;
+
+  /// Called after an action changed the workload, so the list behind this
+  /// screen knows its rows are old.
+  final VoidCallback? onChanged;
 
   /// Test seam for revision ages. Production uses the wall clock.
   final DateTime Function()? now;
@@ -66,7 +71,9 @@ class _WorkloadDetailScreenState extends ConsumerState<WorkloadDetailScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  /// [rereadRow] also reads the ready count again. The first load skips it:
+  /// the row came from a list read moments ago.
+  Future<void> _load({bool rereadRow = false}) async {
     setState(() {
       _busy = true;
       _error = null;
@@ -76,7 +83,7 @@ class _WorkloadDetailScreenState extends ConsumerState<WorkloadDetailScreen> {
       if (!mounted) {
         return;
       }
-      final row = _row;
+      var row = _row;
       String describe = '';
       var events = const <K8sEvent>[];
       var top = const <K8sTopRow>[];
@@ -155,10 +162,32 @@ class _WorkloadDetailScreenState extends ConsumerState<WorkloadDetailScreen> {
         }
       }
 
+      // Last, so a change has had the longest to show in the count.
+      if (rereadRow && mounted) {
+        try {
+          final fresh = await runHostProbe(
+            ref: ref,
+            context: context,
+            host: widget.host,
+            probe: WorkloadGetProbe(
+              kind: row.kind,
+              namespace: row.namespace,
+              name: row.name,
+            ),
+            facts: widget.facts,
+          );
+          // A read through the reader account carries no container config.
+          row = fresh?.copyWith(config: fresh.config ?? row.config) ?? row;
+        } catch (e) {
+          error ??= describeSshError(e);
+        }
+      }
+
       if (!mounted) {
         return;
       }
       setState(() {
+        _row = row;
         _describe = describe;
         _events = events;
         _top = top;
@@ -218,8 +247,8 @@ class _WorkloadDetailScreenState extends ConsumerState<WorkloadDetailScreen> {
       if (!mounted) {
         return;
       }
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
+      final applied = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
           builder: (_) => WorkloadYamlScreen(
             host: widget.host,
             facts: widget.facts,
@@ -228,6 +257,10 @@ class _WorkloadDetailScreenState extends ConsumerState<WorkloadDetailScreen> {
           ),
         ),
       );
+      if (applied == true && mounted) {
+        widget.onChanged?.call();
+        await _load(rereadRow: true);
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _error = describeSshError(e));
@@ -280,10 +313,8 @@ class _WorkloadDetailScreenState extends ConsumerState<WorkloadDetailScreen> {
         }
         return;
       }
-      if (verb == WorkloadVerb.scale && replicas != null) {
-        _row = _row.copyWith(desired: replicas);
-      }
-      await _load();
+      widget.onChanged?.call();
+      await _load(rereadRow: true);
     } on ReadOnlyViolation {
       setState(() => _error = 'This host is read-only.');
     } catch (e) {
@@ -316,7 +347,7 @@ class _WorkloadDetailScreenState extends ConsumerState<WorkloadDetailScreen> {
             ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: _load,
+              onRefresh: () => _load(rereadRow: true),
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: kelolaScrollPadding(context),
@@ -475,15 +506,16 @@ class _WorkloadDetailScreenState extends ConsumerState<WorkloadDetailScreen> {
                       onTap: _busy ? null : _openYaml,
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: ServiceRow(
-                      risk: RiskLevel.read,
-                      name: 'Logs',
-                      meta: 'read · last 80 lines',
-                      onTap: _busy ? null : _logsTap,
+                  if (workloadCanLogs(row.kind))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: ServiceRow(
+                        risk: RiskLevel.read,
+                        name: 'Logs',
+                        meta: 'read · last 80 lines',
+                        onTap: _busy ? null : _logsTap,
+                      ),
                     ),
-                  ),
                   if (workloadCanExec(row.kind))
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),

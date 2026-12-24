@@ -51,6 +51,8 @@ class K8sWorkload {
     this.health = HealthStatus.unknown,
     this.restarts = 0,
     this.podPhase = '',
+    this.terminating = false,
+    this.restartsSettled = false,
     this.config,
   });
 
@@ -69,6 +71,14 @@ class K8sWorkload {
   /// [phase] is the display string and may carry a waiting reason instead.
   final String podPhase;
 
+  /// Pods only: deletion was asked for (`metadata.deletionTimestamp`) and the
+  /// pod is shutting down. `status.phase` still says Running meanwhile.
+  final bool terminating;
+
+  /// Pods only: every container is ready and none started within
+  /// [kRestartSettled], so [restarts] is history, not a pod that is flapping.
+  final bool restartsSettled;
+
   /// Pod template (controllers) or pod spec (Pods). Null when the JSON had
   /// no spec, e.g. rows built in tests.
   final K8sPodConfig? config;
@@ -80,13 +90,14 @@ class K8sWorkload {
   /// Completed pods (Succeeded) are healthy with 0/N ready containers;
   /// they must not count as not ready.
   bool get notReady =>
+      !terminating &&
       !readyButRestarting &&
       (health == HealthStatus.failed ||
           health == HealthStatus.warning ||
           (health == HealthStatus.unknown && desired > 0 && ready < desired));
 
-  /// A running pod with every container ready, flagged only for its lifetime
-  /// restart count (a node reboot adds to it). Worth a warning, but ready.
+  /// A running pod with every container ready, flagged only because it
+  /// restarted often and recently. Worth a warning, but ready.
   bool get readyButRestarting =>
       kind == K8sKind.pod &&
       health == HealthStatus.warning &&
@@ -96,14 +107,24 @@ class K8sWorkload {
 
   bool get pending =>
       kind == K8sKind.pod &&
+      !terminating &&
       (podPhase == 'Pending' || (podPhase.isEmpty && phase == 'Pending'));
 
   bool get crashLooping =>
       kind == K8sKind.pod && phase.endsWith('CrashLoopBackOff');
 
-  bool get restarting => kind == K8sKind.pod && restarts >= kRestartWarn;
+  bool get restarting =>
+      kind == K8sKind.pod &&
+      !terminating &&
+      !restartsSettled &&
+      restarts >= kRestartWarn;
 
-  K8sWorkload copyWith({int? ready, int? desired, HealthStatus? health}) {
+  K8sWorkload copyWith({
+    int? ready,
+    int? desired,
+    HealthStatus? health,
+    K8sPodConfig? config,
+  }) {
     return K8sWorkload(
       kind: kind,
       namespace: namespace,
@@ -114,14 +135,21 @@ class K8sWorkload {
       health: health ?? this.health,
       restarts: restarts,
       podPhase: podPhase,
-      config: config,
+      terminating: terminating,
+      restartsSettled: restartsSettled,
+      config: config ?? this.config,
     );
   }
 }
 
 /// A running, ready pod with at least this many restarts is a warning:
-/// it is flapping even if the last probe happened to pass.
+/// it is flapping even if the last probe happened to pass. Unless the last
+/// one is older than [kRestartSettled]: node reboots add up over months.
 const kRestartWarn = 5;
+
+/// Crash-loop back-off tops out at 5 minutes, so a pod that is still
+/// flapping has restarted well within this.
+const kRestartSettled = Duration(hours: 1);
 
 class WorkloadInventory {
   const WorkloadInventory({

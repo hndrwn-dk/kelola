@@ -10,7 +10,8 @@ bool workloadCanScale(K8sKind kind) =>
 
 bool workloadCanDelete(K8sKind kind) => true;
 
-bool workloadCanLogs(K8sKind kind) => true;
+/// `kubectl logs` cannot select a CronJob's pods; its Jobs have the logs.
+bool workloadCanLogs(K8sKind kind) => kind != K8sKind.cronJob;
 
 bool workloadCanExec(K8sKind kind) => kind == K8sKind.pod;
 
