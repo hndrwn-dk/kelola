@@ -10,6 +10,7 @@ import 'package:kelola/domain/handoff/handoff_envelope.dart';
 void main() {
   late String manifest;
   late String activity;
+  late String entry;
   late String reader;
 
   setUpAll(() {
@@ -17,17 +18,25 @@ void main() {
         .readAsStringSync();
     const kt = 'android/app/src/main/kotlin/com/tursinalabs/kelola';
     activity = File('$kt/MainActivity.kt').readAsStringSync();
+    entry = File('$kt/IncomingFileActivity.kt').readAsStringSync();
     reader = File('$kt/IncomingFileReader.kt').readAsStringSync();
   });
 
-  /// The `<intent-filter>` blocks of MainActivity, comments dropped.
-  List<String> mainActivityFilters() {
+  /// One `<activity>` element, comments dropped.
+  String activityElement(String name) {
     final clean = manifest.replaceAll(RegExp(r'<!--[\s\S]*?-->'), '');
-    final start = clean.indexOf('android:name=".MainActivity"');
-    final end = clean.indexOf('</activity>', start);
-    expect(start, greaterThan(0));
+    final at = clean.indexOf('android:name=".$name"');
+    expect(at, greaterThan(0), reason: name);
+    return clean.substring(
+      clean.lastIndexOf('<activity', at),
+      clean.indexOf('</activity>', at),
+    );
+  }
+
+  /// The `<intent-filter>` blocks of an activity.
+  List<String> filtersOf(String name) {
     return RegExp(r'<intent-filter>[\s\S]*?</intent-filter>')
-        .allMatches(clean.substring(start, end))
+        .allMatches(activityElement(name))
         .map((m) => m[0]!.replaceAll(RegExp(r'\s+'), ' '))
         .toList();
   }
@@ -35,7 +44,7 @@ void main() {
   bool has(String filter, String fragment) => filter.contains(fragment);
 
   test('VIEW of application/octet-stream', () {
-    final f = mainActivityFilters().where(
+    final f = filtersOf('IncomingFileActivity').where(
       (f) =>
           has(f, 'android.intent.action.VIEW') &&
           has(f, 'android:mimeType="application/octet-stream"'),
@@ -45,7 +54,7 @@ void main() {
   });
 
   test('VIEW of content/file URIs ending in .kelola', () {
-    final f = mainActivityFilters().where(
+    final f = filtersOf('IncomingFileActivity').where(
       (f) =>
           has(f, 'android.intent.action.VIEW') &&
           has(f, r'android:pathPattern=".*\\.kelola"'),
@@ -65,7 +74,7 @@ void main() {
   });
 
   test('SEND of octet-stream only (the name is still checked in code)', () {
-    final f = mainActivityFilters().where(
+    final f = filtersOf('IncomingFileActivity').where(
       (f) => has(f, 'android.intent.action.SEND'),
     );
     expect(f, hasLength(1));
@@ -80,8 +89,11 @@ void main() {
   });
 
   test('file filters are not BROWSABLE; the kelola:// link filter stays', () {
-    final filters = mainActivityFilters();
-    for (final f in filters.where(
+    final filters = filtersOf('MainActivity');
+    for (final f in [
+      ...filters,
+      ...filtersOf('IncomingFileActivity'),
+    ].where(
       (f) =>
           has(f, 'android.intent.action.SEND') ||
           has(f, 'application/octet-stream') ||
@@ -98,8 +110,32 @@ void main() {
       ),
       hasLength(1),
     );
-    // Launcher, link, and the three file filters.
-    expect(filters, hasLength(5));
+    // Launcher and link.
+    expect(filters, hasLength(2));
+    expect(filtersOf('IncomingFileActivity'), hasLength(3));
+  });
+
+  test('files go to the Kelola already open, never to a second copy', () {
+    final element = activityElement('IncomingFileActivity');
+    expect(element, contains('android:exported="true"'));
+    expect(element, contains('@android:style/Theme.NoDisplay'));
+    expect(element, contains('android:excludeFromRecents="true"'));
+    expect(element, contains('android:taskAffinity=""'));
+    // Only MainActivity is ever started, with nothing but the file.
+    expect(entry, contains('Intent(this, MainActivity::class.java)'));
+    expect(entry, contains('FLAG_ACTIVITY_NEW_TASK'));
+    expect(entry, contains('FLAG_ACTIVITY_CLEAR_TOP'));
+    expect(entry, contains('FLAG_ACTIVITY_SINGLE_TOP'));
+    expect(entry, contains('FLAG_GRANT_READ_URI_PERMISSION'));
+    // A sender without read access must not crash Kelola.
+    expect(entry, contains('catch (e: SecurityException)'));
+    expect(entry, isNot(contains('putExtras')));
+    // Play Billing: singleTask/singleInstance can cancel a purchase when the
+    // user leaves the app and comes back.
+    expect(
+      activityElement('MainActivity'),
+      contains('android:launchMode="singleTop"'),
+    );
   });
 
   test('no storage permission is kept for the incoming file', () {

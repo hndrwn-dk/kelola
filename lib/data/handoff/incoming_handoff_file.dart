@@ -43,9 +43,9 @@ class IncomingHandoffFile {
     if (data.length > kHandoffMaxFileBytes) {
       return const IncomingHandoffFile.problem(IncomingFileProblem.tooLarge);
     }
-    return IncomingHandoffFile._bytes(
-      data is Uint8List ? data : Uint8List.fromList(data),
-    );
+    // Always a copy: bytes from a platform channel are read-only, and [wipe]
+    // has to write to them.
+    return IncomingHandoffFile._bytes(Uint8List.fromList(data));
   }
 
   final Uint8List? bytes;

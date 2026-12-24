@@ -54,13 +54,22 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="kelola" android:host="host"/>
             </intent-filter>
-            <!-- M60.2: the .kelola handoff file from the old phone, through
-                 "Open with" (VIEW) or the share sheet (SEND, octet-stream, as
-                 the old phone shares it). MainActivity
-                 reads content: and file: URIs only, checks the .kelola name,
-                 stops at 16 MiB and hands the bytes to Dart, which only
-                 opens the import screen: nothing is imported without the
-                 user. No storage permission is asked for. Not BROWSABLE. -->
+        </activity>
+        <!-- M60.2: the .kelola handoff file from the old phone, through
+             "Open with" (VIEW) or the share sheet (SEND, octet-stream, as
+             the old phone shares it). IncomingFileActivity shows nothing and
+             passes the file to the MainActivity already open, so no second
+             copy of Kelola starts. MainActivity reads content: and file:
+             URIs only, checks the .kelola name, stops at 16 MiB and hands
+             the bytes to Dart, which only opens the import screen: nothing
+             is imported without the user. No storage permission is asked
+             for. Not BROWSABLE. -->
+        <activity
+            android:name=".IncomingFileActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
