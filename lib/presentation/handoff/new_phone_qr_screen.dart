@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,7 +36,12 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
   String? _error;
   bool _busy = true;
   bool _expired = false;
+
+  /// An import used the session up (even one that then failed to write):
+  /// the QR and code no longer work, so they are not shown.
+  bool _used = false;
   Timer? _ticker;
+  StreamSubscription<Uint8List>? _takenSub;
   String? _backend;
   final TextEditingController _label = TextEditingController();
   Future<void> _labelWrite = Future<void>.value();
@@ -46,12 +52,25 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
   void initState() {
     super.initState();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    _takenSub = ref
+        .read(handoffSessionStoreProvider)
+        .taken
+        .listen(_sessionTaken);
     unawaited(_load(fresh: false));
+  }
+
+  void _sessionTaken(Uint8List n) {
+    final qr = _qr;
+    if (!mounted || qr == null || !listEquals(qr.session.n, n)) {
+      return;
+    }
+    setState(() => _used = true);
   }
 
   @override
   void dispose() {
     _ticker?.cancel();
+    unawaited(_takenSub?.cancel());
     _label.dispose();
     super.dispose();
   }
@@ -83,6 +102,7 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
       setState(() {
         _qr = buildNewPhoneQr(publicBlob: blob, session: session!, now: _now());
         _expired = false;
+        _used = false;
         _label.text = session.label;
       });
     } catch (_) {
@@ -102,7 +122,7 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
 
   void _tick() {
     final qr = _qr;
-    if (!mounted || qr == null || _expired) {
+    if (!mounted || qr == null || _expired || _used) {
       return;
     }
     final now = _now();
@@ -224,7 +244,7 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
   Widget build(BuildContext context) {
     final c = context.kc;
     final qr = _qr;
-    final showQr = qr != null && !_expired;
+    final showQr = qr != null && !_expired && !_used;
     return KelolaPage(
       title: 'Set up from my old phone',
       busy: _busy,
@@ -347,7 +367,24 @@ class _NewPhoneQrScreenState extends ConsumerState<NewPhoneQrScreen> {
               style: KelolaType.body(color: c.dim, size: 12),
             ),
           ],
-          if (qr != null && _expired) ...[
+          if (qr != null && _used) ...[
+            Text(
+              'This code was used',
+              style: KelolaType.display(color: c.text, size: 16),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'A file from your old phone already used this setup code, so it '
+              'no longer works. Start again if you need a new one.',
+              style: KelolaType.body(color: c.muted, size: 13),
+            ),
+            const SizedBox(height: 18),
+            KelolaPrimaryButton(
+              label: 'Start again',
+              onTap: _busy ? null : () => _load(fresh: true),
+            ),
+          ],
+          if (qr != null && _expired && !_used) ...[
             Text(
               'This code expired',
               style: KelolaType.display(color: c.text, size: 16),

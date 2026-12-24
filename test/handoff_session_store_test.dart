@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -237,5 +238,26 @@ void main() {
     expect(kept!.n, second.n);
     await store.clearIf(second.n);
     expect(await secrets.read(kHandoffSessionStorageKey), isNull);
+  });
+
+  test('taken tells listeners the nonce of a session a file used up', () async {
+    final s = await store.start('Pixel 9');
+    final seen = <List<int>>[];
+    final sub = store.taken.listen(seen.add);
+    addTearDown(sub.cancel);
+
+    // A failed take (wrong nonce) says nothing.
+    expect(await store.takeIf(Uint8List.fromList(List.filled(16, 1))), isFalse);
+    await Future<void>.delayed(Duration.zero);
+    expect(seen, isEmpty);
+
+    expect(await store.takeIf(s.n), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(seen, [s.n]);
+
+    // A second take of the same session fails and says nothing more.
+    expect(await store.takeIf(s.n), isFalse);
+    await Future<void>.delayed(Duration.zero);
+    expect(seen, hasLength(1));
   });
 }

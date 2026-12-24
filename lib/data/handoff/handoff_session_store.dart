@@ -57,6 +57,13 @@ class HandoffSessionStore {
   final SecretStore _store;
   final DateTime Function() _now;
 
+  final StreamController<Uint8List> _taken =
+      StreamController<Uint8List>.broadcast();
+
+  /// The nonce of each session that [takeIf] used up, so a screen still
+  /// showing that session's QR can stop offering it.
+  Stream<Uint8List> get taken => _taken.stream;
+
   /// Every operation runs after the one before it finished, so a slow
   /// [setLabel] (read, then write) can never put an old session back over a
   /// later [start] or [clear]. With nothing pending an operation starts at
@@ -141,6 +148,7 @@ class HandoffSessionStore {
       return false;
     }
     await _store.delete(kHandoffSessionStorageKey);
+    _taken.add(live.n);
     return true;
   });
 

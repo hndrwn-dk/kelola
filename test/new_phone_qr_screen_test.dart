@@ -131,10 +131,7 @@ void main() {
     final codeText = tester.widget<Text>(find.text(code));
     final extendedText = tester.widget<Text>(find.text(extended));
     expect(extendedText.style?.fontFamily, 'IBMPlexMono');
-    expect(
-      extendedText.style!.fontSize!,
-      lessThan(codeText.style!.fontSize!),
-    );
+    expect(extendedText.style!.fontSize!, lessThan(codeText.style!.fontSize!));
     // Below the headline code.
     expect(
       tester.getTopLeft(find.text(extended)).dy,
@@ -363,6 +360,47 @@ void main() {
       await tester.pump();
     }
     expect((await store.current())!.label, 'Work phone');
+  });
+
+  testWidgets('once a file uses the session, the QR goes and it says so', (
+    tester,
+  ) async {
+    await pumpScreen(tester);
+    final s = (await store.current())!;
+    // What a successful import does with this screen still open.
+    expect(await store.takeIf(s.n), isTrue);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.byType(QrImageView), findsNothing);
+    expect(find.text('Waiting for your old phone'), findsNothing);
+    expect(find.text('Copy as text'), findsNothing);
+    expect(find.textContaining('Expires in'), findsNothing);
+    expect(find.text('This code was used'), findsOneWidget);
+
+    await tester.tap(find.text('Start again'));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    expect(find.byType(QrImageView), findsOneWidget);
+    final fresh = await store.current();
+    expect(fresh, isNotNull);
+    expect(fresh!.n, isNot(s.n));
+  });
+
+  testWidgets('a take for another session leaves the QR showing', (
+    tester,
+  ) async {
+    await pumpScreen(tester);
+    final s = (await store.current())!;
+    final other = Uint8List.fromList(List.filled(16, 9));
+    expect(await store.takeIf(other), isFalse);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(find.text('This code was used'), findsNothing);
+    expect((await store.current())!.n, s.n);
   });
 }
 
