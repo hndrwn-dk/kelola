@@ -55,7 +55,8 @@ object IncomingFileReader {
 
     private val SCHEMES = setOf(ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_FILE)
 
-    private fun streamOf(intent: Intent): Uri? =
+    /** The shared file of a SEND intent. */
+    fun streamOf(intent: Intent): Uri? =
         if (Build.VERSION.SDK_INT >= 33) {
             intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         } else {

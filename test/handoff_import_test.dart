@@ -84,6 +84,14 @@ void main() {
       expect(decodeIncomingFileMessage(null), isNull);
     });
 
+    test('bytes from the platform channel are read-only and still wipe', () {
+      final sent = Uint8List.fromList([9, 9, 9]).asUnmodifiableView();
+      final f = decodeIncomingFileMessage({'bytes': sent})!;
+      expect(f.bytes, [9, 9, 9]);
+      f.wipe();
+      expect(f.bytes, [0, 0, 0]);
+    });
+
     test('wipe zeroes the held bytes', () {
       final f = IncomingHandoffFile.fromBytes([9, 9, 9]);
       final held = f.bytes!;

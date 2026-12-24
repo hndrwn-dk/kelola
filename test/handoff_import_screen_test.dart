@@ -52,6 +52,12 @@ class _FakePicker implements HandoffFilePicker {
   }
 }
 
+/// The key exists on this phone, as it does once a setup code was shown.
+class _KeyOnPhoneSigner extends FakePresenceSigner {
+  @override
+  Future<bool> keyExists(String alias) async => true;
+}
+
 void main() {
   late NewPhoneStores phone;
   late MemorySecretStore secrets;
@@ -84,6 +90,7 @@ void main() {
     HandoffFilePicker? picker,
     bool saveKey = true,
     VaultStore? vault,
+    EnrollmentController Function() enrollment = ReadyEnrollment.new,
   }) async {
     tester.view.physicalSize = const Size(1080, 2640);
     tester.view.devicePixelRatio = 2.625;
@@ -115,7 +122,7 @@ void main() {
           handoffSessionStoreProvider.overrideWithValue(sessions),
           handoffClockProvider.overrideWithValue(() => now),
           deviceLabelSourceProvider.overrideWithValue(const _FakeLabel()),
-          enrollmentProvider.overrideWith(ReadyEnrollment.new),
+          enrollmentProvider.overrideWith(enrollment),
           handoffVerifyRunnerProvider.overrideWithValue(
             () => VerifyRunner(pool: pool, log: HandoffEventLog(phone.db)),
           ),
@@ -215,6 +222,37 @@ void main() {
       await settle(tester, 12);
       expect(find.byType(HandoffImportScreen), findsOneWidget);
       expect(find.text("They don't match"), findsOneWidget);
+    });
+
+    testWidgets("a launch file in a fresh app loads this phone's key before "
+        'the login checks', (tester) async {
+      signer = _KeyOnPhoneSigner();
+      final keys = <Uint8List?>[];
+      pool.behaviour = (_) async {
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(HandoffImportScreen)),
+        );
+        keys.add(scope.read(enrollmentProvider).publicBlob);
+        return VerifyResult.verified;
+      };
+      final bytes = await sealed(
+        tester,
+        records: [hostRecord('web')],
+        rollout: {'web': RolloutResult.added},
+      );
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            incoming,
+            (call) async => call.method == 'ready' ? {'bytes': bytes} : null,
+          );
+      await pumpApp(tester, enrollment: EnrollmentController.new);
+      await settle(tester, 12);
+      await tester.tap(find.text('Codes match'));
+      await settle(tester);
+      await tester.tap(find.text('Import'));
+      await settle(tester, 12);
+      expect(keys, [newPhoneBlob]);
+      expect(_pill('Verified'), findsOneWidget);
     });
 
     testWidgets('an oversized intent file is refused with plain copy', (

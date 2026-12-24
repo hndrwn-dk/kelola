@@ -191,14 +191,14 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
       return;
     }
     setState(() => _busy = false);
-    _check([
+    await _check([
       for (final h in hosts)
         if (h.shouldVerify) h.host,
     ]);
   }
 
   /// Real key logins (at most four at once) through the verify runner.
-  void _check(List<Host> hosts) {
+  Future<void> _check(List<Host> hosts) async {
     if (hosts.isEmpty) {
       return;
     }
@@ -210,6 +210,16 @@ class _HandoffImportScreenState extends ConsumerState<HandoffImportScreen> {
         );
       }
     });
+    // A file opened from another app can start Kelola on this screen, before
+    // anything else has loaded the phone's key for the logins.
+    try {
+      await ref.read(enrollmentProvider.notifier).ensureKey();
+    } catch (_) {
+      // Each login below then fails and shows its own row.
+    }
+    if (!mounted) {
+      return;
+    }
     final runner = ref.read(handoffVerifyRunnerProvider)();
     final Stream<VerifyProgress> stream;
     try {
