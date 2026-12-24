@@ -62,9 +62,9 @@ the host.
 | CronJob | List, describe, events, usage, YAML; logs are on its Jobs | Apply YAML, delete |
 | Service (ClusterIP, headless, NodePort, LoadBalancer, ExternalName) | List, ports, endpoints | Port-forward a TCP port (Pro on Play builds) |
 | Resource requests, limits, probes, privileged containers | Findings per workload ¹ | No |
-| PersistentVolume, PersistentVolumeClaim | List, detail | No |
+| PersistentVolume, PersistentVolumeClaim | List, detail, and which pods mount a claim ¹ | No |
 | ConfigMap, Secret | Counts, and references that point to a missing one ¹; values never leave the host | No |
-| NetworkPolicy | How many namespaces have one, and which have none ¹ | No |
+| NetworkPolicy | How many namespaces have one, and which have none | No |
 | ServiceAccount, ClusterRoleBinding | Count, and who has cluster-admin | No |
 | Node | Ready state, version, pressure | No |
 | Event | Recent warnings across the cluster | No |
@@ -72,7 +72,7 @@ the host.
 | Argo CD Application | Sync and health | No |
 
 ¹ Needs the login's own kubeconfig. The optional read-only account does not
-read pod specs, so these findings stay empty with it.
+read pod specs, so Kelola shows these as not checked.
 
 Restarting a whole namespace, one workload at a time, is Pro on Play builds.
 Delete and apply ask for the object's name and a fresh biometric check. Logs

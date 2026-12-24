@@ -342,6 +342,105 @@ void main() {
     expect(find.byType(WorkloadDetailScreen), findsOneWidget);
   });
 
+  group('no false all-clear', () {
+    const claim = K8sVolumeClaim(
+      namespace: 'shop',
+      name: 'data',
+      phase: 'Bound',
+    );
+
+    Future<void> pumpWith(
+      WidgetTester tester, {
+      required K8sPodConfig? config,
+      bool secretsReadable = true,
+    }) async {
+      tester.view.physicalSize = const Size(1080, 3600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      pool.cluster = const ClusterHealth(
+        apiReachable: true,
+        controlPlaneReady: 1,
+        controlPlaneDesired: 1,
+      );
+      pool.inventory = WorkloadInventory(
+        rows: [
+          K8sWorkload(
+            kind: K8sKind.pod,
+            namespace: 'shop',
+            name: 'web',
+            ready: 1,
+            desired: 1,
+            health: HealthStatus.healthy,
+            config: config,
+          ),
+        ],
+      );
+      pool.config = K8sConfigInventory(secretsReadable: secretsReadable);
+      pool.storage = const K8sStorage(claims: [claim], volumes: []);
+      await pumpHome(
+        tester,
+        facts: HostFacts.undiscovered.copyWith(runtimes: const ['kubectl']),
+      );
+    }
+
+    Future<void> openClaim(WidgetTester tester) async {
+      await tester.ensureVisible(find.text('All volumes'));
+      await tester.tap(find.text('All volumes'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('shop/data'));
+      await tester.pumpAndSettle();
+      expect(find.byType(K8sClaimDetailScreen), findsOneWidget);
+    }
+
+    testWidgets('without pod specs, nothing claims to be checked',
+        (tester) async {
+      await pumpWith(tester, config: null);
+      // Configuration and Security.
+      expect(find.text(podSpecsNotCheckedLine), findsNWidgets(2));
+      expect(find.textContaining('Refs resolve'), findsNothing);
+      expect(find.text('No privileged or open findings'), findsNothing);
+      // This one needs no pod spec, so it is still found.
+      expect(find.text('namespace shop'), findsOneWidget);
+
+      await openClaim(tester);
+      expect(find.text('Not mounted by any pod.'), findsNothing);
+      expect(
+        find.textContaining('a pod may be using this claim'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('with pod specs, the all-clear stays', (tester) async {
+      pool.security = const K8sSecurityInventory(
+        networkPolicyNamespaces: {'shop'},
+      );
+      await pumpWith(tester, config: const K8sPodConfig());
+      expect(find.text(podSpecsNotCheckedLine), findsNothing);
+      expect(
+        find.text('Refs resolve; requests, limits and probes set'),
+        findsOneWidget,
+      );
+      expect(find.text('No privileged or open findings'), findsOneWidget);
+      await openClaim(tester);
+      expect(find.text('Not mounted by any pod.'), findsOneWidget);
+    });
+
+    testWidgets('unreadable Secrets are not "refs resolve"', (tester) async {
+      await pumpWith(
+        tester,
+        config: const K8sPodConfig(),
+        secretsReadable: false,
+      );
+      expect(
+        find.text(
+          'Requests, limits and probes set; Secret refs not checked',
+        ),
+        findsOneWidget,
+      );
+    });
+  });
+
   testWidgets('detail: service, claim, and volume drill down from the snapshot',
       (tester) async {
     tester.view.physicalSize = const Size(1080, 3600);
