@@ -12,11 +12,24 @@ void main() {
   test('inspect parser extracts mounts, networks, restart policy, stats', () {
     final detail = const ContainerInspectParser().parse(inspect, '', 0);
     expect(detail.name, 'plex');
+    expect(detail.state, 'running');
     expect(detail.restartPolicy, 'unless-stopped');
     expect(detail.mounts, contains('/srv/media \u2192 /data'));
     expect(detail.networks, contains('media'));
     expect(detail.cpuPerc, '1.20%');
     expect(detail.memUsage, '120MiB / 2GiB');
+  });
+
+  test('state is empty when inspect does not say', () {
+    for (final state in ['', ',"State":"running"', ',"State":{"Status":7}']) {
+      final detail = const ContainerInspectParser().parse(
+        '---INSPECT---\n[{"Name":"/plex"$state}]\n',
+        '',
+        0,
+      );
+      expect(detail.name, 'plex');
+      expect(detail.state, '', reason: state);
+    }
   });
 
   test('env display redacts secret-shaped values via the M7 table', () {

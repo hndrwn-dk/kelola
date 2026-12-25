@@ -38,7 +38,7 @@ bool isLockoutContainerAction(
   ContainerRow row, {
   int sshPort = 22,
 }) {
-  if (verb != 'stop' && verb != 'remove') {
+  if (verb != 'stop' && verb != 'pause' && verb != 'remove') {
     return false;
   }
   return isSshFrontingContainer(row, sshPort: sshPort);

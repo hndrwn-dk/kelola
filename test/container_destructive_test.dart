@@ -94,6 +94,7 @@ void main() {
   late List<String> log;
   late _Signer signer;
   Object? actionError;
+  var state = '';
   var inventory = const ContainerImageInventory(images: []);
 
   setUp(() {
@@ -101,6 +102,7 @@ void main() {
     log = [];
     signer = _Signer(log);
     actionError = null;
+    state = '';
   });
 
   tearDown(() => db.close());
@@ -111,6 +113,7 @@ void main() {
         log.add('inspect');
         return ContainerDetail(
           name: 'web',
+          state: state,
           logs: List.generate(80, (i) => 'line $i').join('\n'),
         );
       case ContainerImagesProbe():
@@ -125,6 +128,13 @@ void main() {
     }
     if (actionError != null) {
       throw actionError!;
+    }
+    if (probe is ContainerActionProbe) {
+      state = switch (probe.verb) {
+        ContainerVerb.pause => 'paused',
+        ContainerVerb.unpause => 'running',
+        _ => state,
+      };
     }
     return 'ok';
   }
@@ -158,12 +168,13 @@ void main() {
     log.clear();
   }
 
-  Future<void> openDetail(WidgetTester tester) => open(
+  Future<void> openDetail(WidgetTester tester, {ContainerRow row = _row}) =>
+      open(
         tester,
-        const ContainerDetailScreen(
+        ContainerDetailScreen(
           host: _host,
           facts: HostFacts.undiscovered,
-          row: _row,
+          row: row,
         ),
       );
 
@@ -226,6 +237,59 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(log, ['start', 'inspect']);
+  });
+
+  Finder action(String name) => find.widgetWithText(ServiceRow, name);
+
+  testWidgets('a running container offers Pause, then Unpause', (tester) async {
+    const app = ContainerRow(
+      id: 'abc',
+      names: 'web',
+      image: 'busybox',
+      state: 'running',
+      status: 'Up 5 minutes',
+    );
+    state = 'running';
+    await openDetail(tester, row: app);
+    await tapAction(tester, 'Pause');
+    expect(action('Unpause'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'pause'));
+    await tester.pumpAndSettle();
+    expect(log, ['pause', 'inspect']);
+    log.clear();
+
+    // The list row still says running; what inspect says now decides.
+    await tapAction(tester, 'Unpause');
+    expect(action('Pause'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'unpause'));
+    await tester.pumpAndSettle();
+    expect(log, ['unpause', 'inspect']);
+  });
+
+  testWidgets('pausing a container that may carry SSH is destructive',
+      (tester) async {
+    state = 'running';
+    await openDetail(tester); // nginx image
+    await tapAction(tester, 'Pause');
+    await typeAndConfirm(tester, 'web');
+
+    expect(log, ['presence', 'pause', 'inspect']);
+  });
+
+  testWidgets('a stopped container offers neither Pause nor Unpause',
+      (tester) async {
+    // Inspect does not say, so the list row decides: exited.
+    await openDetail(tester);
+    await tester.scrollUntilVisible(
+      action('Remove'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    expect(action('Start'), findsOneWidget);
+    expect(action('Pause'), findsNothing);
+    expect(action('Unpause'), findsNothing);
   });
 
   const images = ContainerImagesScreen(

@@ -193,6 +193,32 @@ void main() {
       expect(tile.meta, '1 container');
     });
 
+    testWidgets('the Stopped tile also counts containers of no known service',
+        (tester) async {
+      ServiceDetection d(List<DetectedService> services) => ServiceDetection(
+        services: services,
+        listeningPorts: const [],
+        readAt: _readAt,
+        otherStopped: 1,
+      );
+      await _pumpSection(
+        tester,
+        d(const [
+          DetectedService(
+            id: ServiceId.mariadb,
+            state: ServiceState.stopped,
+            container: 'db',
+          ),
+        ]),
+      );
+      expect(tester.widget<ToolTile>(find.byType(ToolTile)).meta, '2 containers');
+
+      await _pumpSection(tester, d(const []));
+      final tile = tester.widget<ToolTile>(find.byType(ToolTile));
+      expect(tile.label, 'Stopped');
+      expect(tile.meta, '1 container');
+    });
+
     testWidgets('header carries the stack label when one is set',
         (tester) async {
       await _pumpSection(

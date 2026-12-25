@@ -108,8 +108,9 @@ String webVhostsValue(WebLens l) {
 }
 
 /// Certs stat: `unknown` when the certs section failed (even if a readable
-/// cert is expiring; its finding still shows in the band) or TLS vhosts have
-/// no readable certificate; else `<k> expiring` or `ok`.
+/// cert is expiring; its finding still shows in the band), or no certificate
+/// was readable and there are TLS vhosts or the vhosts are unknown; else
+/// `<k> expiring` or `ok`.
 String webCertsValue(WebLens l, DateTime now) {
   var expiring = 0;
   var readable = 0;
@@ -121,7 +122,10 @@ String webCertsValue(WebLens l, DateTime now) {
   }
   if (l.sectionErrors.containsKey(WebLensSection.certs)) return 'unknown';
   if (expiring > 0) return '$expiring expiring';
-  if (readable == 0 && l.vhosts.any((v) => v.tls)) return 'unknown';
+  if (readable == 0 &&
+      (l.vhosts.any((v) => v.tls) || webVhostsValue(l) == 'unknown')) {
+    return 'unknown';
+  }
   return 'ok';
 }
 

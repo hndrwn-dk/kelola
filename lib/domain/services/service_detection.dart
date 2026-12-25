@@ -87,6 +87,7 @@ class ServiceDetection {
     required this.listeningPorts,
     required this.readAt,
     this.containersSkipped = false,
+    this.otherStopped = 0,
   });
 
   final List<DetectedService> services;
@@ -94,6 +95,10 @@ class ServiceDetection {
   /// M52c: plain `docker` failed and sudo was not tried (an automatic read),
   /// so the container list is unknown, not empty. Not persisted.
   final bool containersSkipped;
+
+  /// Stopped containers that run no catalog service (Redis, an app), so they
+  /// are not in [services] but still count as stopped.
+  final int otherStopped;
 
   /// This read, keeping [previous]'s container services when this read
   /// skipped them.
@@ -108,6 +113,7 @@ class ServiceDetection {
       listeningPorts: listeningPorts,
       readAt: readAt,
       containersSkipped: true,
+      otherStopped: previous.otherStopped,
     );
   }
 
@@ -119,6 +125,7 @@ class ServiceDetection {
     'at': readAt.toUtc().toIso8601String(),
     'services': [for (final s in services) s.toJson()],
     'ports': listeningPorts,
+    if (otherStopped > 0) 'otherStopped': otherStopped,
   };
 
   /// Null for anything that is not a usable record. Junk entries inside the
@@ -133,6 +140,7 @@ class ServiceDetection {
       return null;
     }
     final ports = j['ports'];
+    final otherStopped = j['otherStopped'];
     return ServiceDetection(
       services: [
         for (final s in services)
@@ -144,6 +152,7 @@ class ServiceDetection {
             if (p is int) p,
       ],
       readAt: at,
+      otherStopped: otherStopped is int && otherStopped > 0 ? otherStopped : 0,
     );
   }
 }

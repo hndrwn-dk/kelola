@@ -263,6 +263,9 @@ String? containerListPill(ContainerRow row) {
   if (row.status.toLowerCase().contains('unhealthy')) {
     return 'unhealthy';
   }
+  if (row.state.toLowerCase() == 'paused') {
+    return 'paused';
+  }
   return containerUptimePill(row);
 }
 

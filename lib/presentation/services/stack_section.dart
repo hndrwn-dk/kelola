@@ -28,8 +28,8 @@ String stoppedContainersMeta(int n) => n == 1 ? '1 container' : '$n containers';
 
 /// M52 §3: the dashboard STACK section. One [ToolTile] per detected service,
 /// 3 per row. A container service without a lens (M53) gets a tile that says
-/// so. Stopped container services (M52c) share one "Stopped" tile that opens
-/// Containers. Hidden when there is nothing to show.
+/// so. Stopped containers (M52c), whatever they run, share one "Stopped" tile
+/// that opens Containers. Hidden when there is nothing to show.
 class StackSection extends StatelessWidget {
   const StackSection({
     super.key,
@@ -111,7 +111,8 @@ class StackSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = detection;
     final services = d?.services ?? const <DetectedService>[];
-    final stopped = services.where(isCollapsedStackService).length;
+    final stopped =
+        services.where(isCollapsedStackService).length + (d?.otherStopped ?? 0);
     final tiles = <Widget>[
       for (final s in services)
         if (!isCollapsedStackService(s))

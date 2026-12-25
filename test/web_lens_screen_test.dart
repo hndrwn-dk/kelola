@@ -921,6 +921,35 @@ void main() {
       await dispose(tester);
     });
 
+    test('certs unknown when the config dump could not be read', () {
+      final now = DateTime.now().toUtc();
+      WebLens l(List<WebVhost> v, {Map<String, WebCert> certs = const {}}) =>
+          WebLens(
+            id: ServiceId.nginx,
+            readAt: now,
+            configOk: false,
+            vhosts: v,
+            certsByPath: certs,
+            sectionErrors: const {
+              WebLensSection.dump: 'Config test failed; no config dump',
+            },
+          );
+      // nginx names its certificates in the dump: none read is not "ok".
+      expect(webCertsValue(l(const []), now), 'unknown');
+      expect(webOkSummary(l(const []), now), contains('certs unknown'));
+
+      // A cut dump still lists complete vhosts, and a certificate that was
+      // read is known whatever happened to the dump.
+      expect(webCertsValue(l(const [_plain]), now), 'ok');
+      final read = {
+        '/a.crt': WebCert(
+          path: '/a.crt',
+          notAfter: now.add(const Duration(days: 90)),
+        ),
+      };
+      expect(webCertsValue(l(const [], certs: read), now), 'ok');
+    });
+
     test('ok summary counts vhosts in words: 1 vhost, n vhosts', () {
       final now = DateTime.now().toUtc();
       WebLens l(List<WebVhost> v) =>
