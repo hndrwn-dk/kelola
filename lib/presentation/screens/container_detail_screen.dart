@@ -20,6 +20,8 @@ import 'package:kelola/providers.dart';
 const _actionOrder = [
   ContainerVerb.restart,
   ContainerVerb.stop,
+  ContainerVerb.pause,
+  ContainerVerb.unpause,
   ContainerVerb.start,
   ContainerVerb.remove,
 ];
@@ -271,7 +273,7 @@ class _ContainerDetailScreenState extends ConsumerState<ContainerDetailScreen> {
                       ),
                       const SizedBox(height: 12),
                     ],
-                    for (final verb in _actionOrder)
+                    for (final verb in _actionOrder.where(_offers))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
                         child: ServiceRow(
@@ -294,6 +296,18 @@ class _ContainerDetailScreenState extends ConsumerState<ContainerDetailScreen> {
         ],
       ),
     );
+  }
+
+  /// Pause needs a running container and Unpause a paused one. The list row is
+  /// as old as the list, so what inspect said last wins.
+  bool _offers(ContainerVerb verb) {
+    final inspected = _detail?.state ?? '';
+    final state = inspected.isEmpty ? widget.row.state.toLowerCase() : inspected;
+    return switch (verb) {
+      ContainerVerb.pause => state == 'running',
+      ContainerVerb.unpause => state == 'paused',
+      _ => true,
+    };
   }
 
   String _actionMeta(ContainerVerb verb) {

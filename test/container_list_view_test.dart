@@ -143,6 +143,19 @@ void main() {
     expect(containerListMeta(watchtower), 'Exited (0) 3 days ago');
   });
 
+  test('a paused container says so instead of its uptime', () {
+    final paused = _row(
+      names: 'web',
+      state: 'paused',
+      status: 'Up 5 minutes (Paused)',
+    );
+    expect(containerListPill(paused), 'paused');
+    expect(
+      containerListPill(_row(names: 'web', status: 'Up 5 minutes')),
+      '5m',
+    );
+  });
+
   test('health: running healthy, restarting/unhealthy warning, exit codes', () {
     expect(containerHealth(plex), ContainerHealth.healthy);
     expect(containerHealth(transmission), ContainerHealth.warning);

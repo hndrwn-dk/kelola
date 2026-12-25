@@ -65,6 +65,34 @@ void main() {
       expect(d.services.first.version, isNull, reason: 'tag 5 is phpMyAdmin');
     });
 
+    test('stopped containers of no catalog service are counted', () {
+      final d = parseServiceDetection(
+        '$_lampPs'
+        '|{"Image":"redis:7","Names":"infra-cache-1","State":"exited"}\n'
+        '|{"Image":"app","Names":"paused-app","State":"paused"}\n'
+        '|{"Image":"app","Names":"up-app","State":"running"}\n'
+        '|{"Image":"app","Names":"loop-app","State":"restarting"}\n'
+        '|{"Image":"nginx","Names":"old-web","State":"exited"}\n'
+        '|{"State":"exited"}\n',
+        now: _now,
+      );
+      // infra-cache-1 once, and paused-app; old-web is a service of its own.
+      expect(d.otherStopped, 2);
+      expect(d.services.map((s) => s.container), contains('old-web'));
+      expect(ServiceDetection.fromJson(d.toJson())!.otherStopped, 2);
+    });
+
+    test('a cached count that is missing or junk reads as none', () {
+      Map<String, dynamic> j(Object? n) => {
+        'at': _now.toIso8601String(),
+        'services': const <Object>[],
+        'otherStopped': n,
+      };
+      for (final n in [null, 'x', -3, 1.5]) {
+        expect(ServiceDetection.fromJson(j(n))!.otherStopped, 0, reason: '$n');
+      }
+    });
+
     test('host services come first, then containers', () {
       final d = parseServiceDetection(
         '---UNITS---\nnginx.service failed failed\n---BIN---\n'
@@ -201,6 +229,7 @@ void main() {
       final merged = skipped.keepingContainersOf(before);
       expect(merged.services.where((s) => s.inContainer), hasLength(3));
       expect(merged.services.first.id, ServiceId.nginx);
+      expect(merged.otherStopped, 1);
 
       // Denied after sudo, or no docker: the list is what was read.
       final denied = parseServiceDetection(
@@ -209,6 +238,7 @@ void main() {
       );
       expect(denied.containersSkipped, isFalse);
       expect(denied.keepingContainersOf(before).services, isEmpty);
+      expect(denied.keepingContainersOf(before).otherStopped, 0);
     });
   });
 

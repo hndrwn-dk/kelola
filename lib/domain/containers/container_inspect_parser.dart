@@ -11,6 +11,7 @@ class ContainerInspectParser {
     final statsRaw = _section(stdout, 'STATS');
     final logs = _section(stdout, 'LOGS');
     var name = '';
+    var state = '';
     var env = <String>[];
     var mounts = <String>[];
     var networks = <String>[];
@@ -20,6 +21,10 @@ class ContainerInspectParser {
     if (inspect != null) {
       name = (inspect['Name'] ?? inspect['Names'] ?? '').toString();
       name = name.replaceFirst(RegExp(r'^/'), '');
+      final rawState = inspect['State'];
+      if (rawState is Map && rawState['Status'] is String) {
+        state = (rawState['Status'] as String).trim().toLowerCase();
+      }
       final config = inspect['Config'];
       if (config is Map) {
         final rawEnv = config['Env'];
@@ -45,6 +50,7 @@ class ContainerInspectParser {
 
     return ContainerDetail(
       name: name,
+      state: state,
       env: redactEnv(env),
       mounts: mounts,
       networks: networks,

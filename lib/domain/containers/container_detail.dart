@@ -1,6 +1,7 @@
 class ContainerDetail {
   const ContainerDetail({
     required this.name,
+    this.state = '',
     this.env = const [],
     this.mounts = const [],
     this.networks = const [],
@@ -11,6 +12,9 @@ class ContainerDetail {
   });
 
   final String name;
+
+  /// `running`, `paused`, `exited`… as inspect reported it; '' when unknown.
+  final String state;
   final List<String> env;
   final List<String> mounts;
   final List<String> networks;

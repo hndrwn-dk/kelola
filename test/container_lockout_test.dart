@@ -57,10 +57,13 @@ void main() {
         isFalse);
   });
 
-  test('stop and remove of SSH-fronting containers are lockout actions', () {
+  test('stop, pause and remove of SSH-fronting containers are lockout actions', () {
     final proxy = _row(names: 'traefik', image: 'traefik');
     expect(isLockoutContainerAction(ContainerVerb.stop.name, proxy), isTrue);
     expect(isLockoutContainerAction(ContainerVerb.remove.name, proxy), isTrue);
+    // Paused processes forward nothing, so the session dies as with stop.
+    expect(isLockoutContainerAction(ContainerVerb.pause.name, proxy), isTrue);
+    expect(isLockoutContainerAction(ContainerVerb.unpause.name, proxy), isFalse);
     expect(isLockoutContainerAction(ContainerVerb.restart.name, proxy), isFalse);
     expect(isLockoutContainerAction(ContainerVerb.start.name, proxy), isFalse);
     expect(
@@ -80,6 +83,10 @@ void main() {
     );
     expect(
       ContainerActionProbe(row: proxy, verb: ContainerVerb.remove).risk,
+      RiskLevel.destructive,
+    );
+    expect(
+      ContainerActionProbe(row: proxy, verb: ContainerVerb.pause).risk,
       RiskLevel.destructive,
     );
     expect(

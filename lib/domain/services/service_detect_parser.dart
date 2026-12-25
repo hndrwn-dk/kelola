@@ -93,7 +93,8 @@ ServiceDetection parseServiceDetection(String stdout, {required DateTime now}) {
   }
 
   final containers = _section(stdout, 'CONTAINERS') ?? '';
-  services.addAll(_parseContainers(containers));
+  final found = _parseContainers(containers);
+  services.addAll(found.services);
 
   return ServiceDetection(
     services: services,
@@ -103,15 +104,18 @@ ServiceDetection parseServiceDetection(String stdout, {required DateTime now}) {
       r'^@docker=skipped$',
       multiLine: true,
     ).hasMatch(containers),
+    otherStopped: found.otherStopped,
   );
 }
 
 /// M52c §1: `|`-prefixed `docker ps --format '{{json .}}'` lines. A line that
-/// is not a JSON object, names no catalog service or has an unsafe name is
-/// skipped. Catalog order, then container name.
-List<DetectedService> _parseContainers(String text) {
+/// is not a JSON object or has no name is skipped. One that runs no catalog
+/// service or has an unsafe name is only counted, when stopped. Catalog order,
+/// then container name.
+({List<DetectedService> services, int otherStopped}) _parseContainers(String text) {
   final out = <DetectedService>[];
   final seen = <String>{};
+  var otherStopped = 0;
   for (final raw in text.split('\n')) {
     if (!raw.startsWith('|')) {
       continue;
@@ -127,17 +131,23 @@ List<DetectedService> _parseContainers(String text) {
     }
     final name = _str(j['Names']).split(',').first.trim();
     final image = _str(j['Image']).trim();
-    if (!isSafeContainerName(name) || image.isEmpty || !seen.add(name)) {
+    if (name.isEmpty || !seen.add(name)) {
       continue;
     }
-    final id = serviceIdForContainer(image: image, command: _str(j['Command']));
+    final state = containerServiceState(_str(j['State']));
+    final id = isSafeContainerName(name) && image.isNotEmpty
+        ? serviceIdForContainer(image: image, command: _str(j['Command']))
+        : null;
     if (id == null) {
+      if (state == ServiceState.stopped) {
+        otherStopped++;
+      }
       continue;
     }
     out.add(
       DetectedService(
         id: id,
-        state: containerServiceState(_str(j['State'])),
+        state: state,
         version: containerServiceVersion(id, image),
         container: name,
         image: image.length > 256 ? image.substring(0, 256) : image,
@@ -148,7 +158,7 @@ List<DetectedService> _parseContainers(String text) {
     final byId = a.id.index.compareTo(b.id.index);
     return byId != 0 ? byId : a.container!.compareTo(b.container!);
   });
-  return out;
+  return (services: out, otherStopped: otherStopped);
 }
 
 String _str(Object? v) => v is String ? v : '';
