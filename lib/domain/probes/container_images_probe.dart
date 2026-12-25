@@ -18,15 +18,26 @@ class ContainerImagesProbe extends Probe<ContainerImageInventory> {
 
   @override
   String command(HostFacts facts) {
-    final bin = containerEngineBin(engine);
-    final format = engine == 'podman' ? 'json' : r"'{{json .}}'";
-    return '''
-LC_ALL=C
+    if (engine == 'podman') {
+      return containerEngineScript(
+        engine: engine,
+        body: '''
 echo "---IMAGES---"
-$bin images --format $format 2>/dev/null || sudo -n $bin images --format $format
+run images --format json
+''',
+      );
+    }
+    // `-v` lists each image, so the untagged ones prune deletes can be told
+    // apart. The plain table's RECLAIMABLE also counts tagged images.
+    return containerEngineScript(
+      engine: engine,
+      body: r'''
+echo "---IMAGES---"
+run images --format '{{json .}}'
 echo "---DF---"
-$bin system df 2>/dev/null || sudo -n $bin system df
-''';
+run system df -v --format '{{json .Images}}'
+''',
+    );
   }
 
   @override
@@ -41,7 +52,14 @@ $bin system df 2>/dev/null || sudo -n $bin system df
         ),
       );
     }
-    return const ContainerImagesParser().parse(stdout, engine: engine);
+    final inventory =
+        const ContainerImagesParser().parse(stdout, engine: engine);
+    final error = stderr.trim();
+    if (exitCode != 0 && inventory.images.isEmpty && error.isNotEmpty) {
+      // Both reads fail the same way when the daemon is down: say it once.
+      throw KelolaException(error.split('\n').toSet().join('\n'));
+    }
+    return inventory;
   }
 
   @override

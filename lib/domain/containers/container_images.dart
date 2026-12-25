@@ -17,13 +17,22 @@ class ContainerImage {
 class ContainerImageInventory {
   const ContainerImageInventory({
     required this.images,
+    this.prunableCount,
     this.reclaimableBytes = 0,
     this.reclaimableLabel = '',
     this.engine = 'docker',
   });
 
   final List<ContainerImage> images;
+
+  /// Untagged images no container uses: what `image prune -f` deletes.
+  /// Null when the engine did not say.
+  final int? prunableCount;
+
+  /// Size of those images, not of every image without a container.
   final int reclaimableBytes;
+
+  /// Empty when the size is unknown.
   final String reclaimableLabel;
   final String engine;
 }
@@ -31,7 +40,7 @@ class ContainerImageInventory {
 int parseByteSize(String raw) {
   final t = raw.trim();
   final m =
-      RegExp(r'^([\d.]+)\s*([KMGT]i?B)$', caseSensitive: false).firstMatch(t);
+      RegExp(r'^([\d.]+)\s*((?:[KMGT]i?)?B)$', caseSensitive: false).firstMatch(t);
   if (m == null) {
     return int.tryParse(t) ?? 0;
   }

@@ -9,6 +9,7 @@ import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/probes/container_images_probe.dart';
 import 'package:kelola/domain/probes/container_prune_probe.dart';
 import 'package:kelola/domain/probes/probe.dart';
+import 'package:kelola/presentation/destructive_auth.dart';
 import 'package:kelola/presentation/host_session.dart';
 import 'package:kelola/presentation/widgets/confirm_container_action.dart';
 import 'package:kelola/presentation/widgets/kelola_chrome.dart' show KelolaEmpty;
@@ -88,6 +89,14 @@ class _ContainerImagesScreenState extends ConsumerState<ContainerImagesScreen> {
       _error = null;
     });
     try {
+      await requireDestructivePresence(
+        ref.read(hardwareSignerProvider),
+        risk: RiskLevel.destructive,
+        reason: 'Prune unused images',
+      );
+      if (!mounted) {
+        return;
+      }
       await runHostProbe(
         ref: ref,
         context: context,
@@ -112,6 +121,7 @@ class _ContainerImagesScreenState extends ConsumerState<ContainerImagesScreen> {
     final c = context.kc;
     final engine = widget.engine.toUpperCase();
     final reclaim = _inv.reclaimableLabel;
+    final nothingToPrune = _inv.prunableCount == 0;
 
     return KelolaWashScaffold(
       appBar: KelolaHostAppBar(
@@ -144,10 +154,12 @@ class _ContainerImagesScreenState extends ConsumerState<ContainerImagesScreen> {
                   ServiceRow(
                     risk: RiskLevel.destructive,
                     name: 'Prune unused images',
-                    meta: reclaim.isEmpty
-                        ? 'destructive · reclaimable size unknown'
-                        : 'destructive · reclaims $reclaim',
-                    onTap: _busy ? null : _prune,
+                    meta: nothingToPrune
+                        ? 'no untagged images to delete'
+                        : reclaim.isEmpty
+                            ? 'destructive · reclaimable size unknown'
+                            : 'destructive · ${_inv.prunableCount} untagged · reclaims $reclaim',
+                    onTap: _busy || nothingToPrune ? null : _prune,
                   ),
                   const SizedBox(height: 12),
                   if (!_busy && _inv.images.isEmpty)

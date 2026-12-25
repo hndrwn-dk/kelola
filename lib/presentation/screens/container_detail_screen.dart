@@ -12,6 +12,7 @@ import 'package:kelola/domain/hosts/host.dart';
 import 'package:kelola/domain/probes/container_action_probe.dart';
 import 'package:kelola/domain/probes/container_inspect_probe.dart';
 import 'package:kelola/domain/probes/probe.dart';
+import 'package:kelola/presentation/destructive_auth.dart';
 import 'package:kelola/presentation/host_session.dart';
 import 'package:kelola/presentation/widgets/confirm_container_action.dart';
 import 'package:kelola/providers.dart';
@@ -43,6 +44,9 @@ class ContainerDetailScreen extends ConsumerStatefulWidget {
 class _ContainerDetailScreenState extends ConsumerState<ContainerDetailScreen> {
   ContainerDetail? _detail;
   String? _error;
+
+  /// Kept apart from [_error] so it can sit by the buttons, below the logs.
+  String? _actionError;
   bool _busy = true;
 
   @override
@@ -55,6 +59,7 @@ class _ContainerDetailScreenState extends ConsumerState<ContainerDetailScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _actionError = null;
     });
     try {
       await ref.read(enrollmentProvider.notifier).ensureKey();
@@ -75,7 +80,9 @@ class _ContainerDetailScreenState extends ConsumerState<ContainerDetailScreen> {
         _detail = containerInspectArrived(detail) ? detail : null;
       });
     } catch (e) {
-      setState(() => _error = describeSshError(e));
+      if (mounted) {
+        setState(() => _error = describeSshError(e));
+      }
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -97,8 +104,17 @@ class _ContainerDetailScreenState extends ConsumerState<ContainerDetailScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _actionError = null;
     });
     try {
+      await requireDestructivePresence(
+        ref.read(hardwareSignerProvider),
+        risk: containerActionRisk(verb, widget.row, sshPort: widget.host.port),
+        reason: '${verb.name} ${widget.row.title}',
+      );
+      if (!mounted) {
+        return;
+      }
       await runHostProbe(
         ref: ref,
         context: context,
@@ -110,11 +126,23 @@ class _ContainerDetailScreenState extends ConsumerState<ContainerDetailScreen> {
         ),
         facts: widget.facts,
       );
+      if (!mounted) {
+        return;
+      }
+      if (verb == ContainerVerb.remove) {
+        // Nothing left to inspect. The list reloads when this closes.
+        Navigator.of(context).pop();
+        return;
+      }
       await _load();
     } on ReadOnlyViolation {
-      setState(() => _error = 'This host is read-only.');
+      if (mounted) {
+        setState(() => _actionError = 'This host is read-only.');
+      }
     } catch (e) {
-      setState(() => _error = describeSshError(e));
+      if (mounted) {
+        setState(() => _actionError = describeSshError(e));
+      }
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -236,6 +264,13 @@ class _ContainerDetailScreenState extends ConsumerState<ContainerDetailScreen> {
                     const SizedBox(height: 8),
                     const SectionSlab('Actions'),
                     const SizedBox(height: 6),
+                    if (_actionError != null) ...[
+                      KelolaError(
+                        message: _actionError!,
+                        sudoUser: widget.host.username,
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     for (final verb in _actionOrder)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
