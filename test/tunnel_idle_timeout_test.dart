@@ -78,13 +78,17 @@ void main() {
 
     // One minute before deadline → idleClosing; countdown field still present.
     now = tunnel.closesAtUtc!.subtract(const Duration(minutes: 1));
-    await _pumpIdle();
+    await _until(
+      () => manager.current.singleWhere((t) => t.id == tunnel.id).state == TunnelState.idleClosing,
+    );
     final warning = manager.current.singleWhere((t) => t.id == tunnel.id);
     expect(warning.state, TunnelState.idleClosing);
     expect(warning.closesAtUtc, tunnel.closesAtUtc);
 
     now = tunnel.closesAtUtc!;
-    await _pumpIdle();
+    await _until(
+      () => manager.current.isEmpty && manager.debugListenerCount == 0,
+    );
 
     expect(manager.current.where((t) => t.id == tunnel.id), isEmpty);
     expect(manager.debugCloseReason(tunnel.id), TunnelCloseReason.idle);
@@ -128,8 +132,7 @@ void main() {
         await probe.close();
       } catch (_) {}
     });
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    await _pumpIdle();
+    await _until(() => manager.current.singleWhere((t) => t.id == tunnel.id).openChannels == 1);
 
     final busy = manager.current.singleWhere((t) => t.id == tunnel.id);
     expect(busy.openChannels, 1);
@@ -150,8 +153,7 @@ void main() {
 
     remotes.single.destroy();
     await probe.close();
-    await Future<void>.delayed(const Duration(milliseconds: 80));
-    await _pumpIdle();
+    await _until(() => manager.current.singleWhere((t) => t.id == tunnel.id).closesAtUtc != null);
 
     final rearmed = manager.current.singleWhere((t) => t.id == tunnel.id);
     expect(rearmed.openChannels, 0);
@@ -192,7 +194,9 @@ void main() {
     final deadline = tunnel.closesAtUtc!;
 
     now = deadline.subtract(const Duration(minutes: 1));
-    await _pumpIdle();
+    await _until(
+      () => manager.current.singleWhere((t) => t.id == tunnel.id).state == TunnelState.idleClosing,
+    );
     expect(
       manager.current.singleWhere((t) => t.id == tunnel.id).state,
       TunnelState.idleClosing,
@@ -204,8 +208,7 @@ void main() {
         await probe.close();
       } catch (_) {}
     });
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    await _pumpIdle();
+    await _until(() => manager.current.singleWhere((t) => t.id == tunnel.id).openChannels == 1);
 
     final active = manager.current.singleWhere((t) => t.id == tunnel.id);
     expect(active.state, TunnelState.listening);
@@ -214,8 +217,7 @@ void main() {
 
     remotes.single.destroy();
     await probe.close();
-    await Future<void>.delayed(const Duration(milliseconds: 80));
-    await _pumpIdle();
+    await _until(() => manager.current.singleWhere((t) => t.id == tunnel.id).closesAtUtc != null);
 
     final after = manager.current.singleWhere((t) => t.id == tunnel.id);
     expect(after.state, TunnelState.listening);
@@ -223,7 +225,18 @@ void main() {
   });
 }
 
-/// Idle poll uses a short interval; advance wall time slightly so the tick runs.
+/// Waits for [done]. The idle poll is a real timer, so on a busy machine a tick
+/// can come much later than its interval; a fixed delay would miss it. On
+/// timeout this returns, and the expects that follow say what is wrong.
+Future<void> _until(bool Function() done) async {
+  final waited = Stopwatch()..start();
+  while (!done() && waited.elapsed < const Duration(seconds: 10)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+/// Gives the idle poll time to tick, for checks that nothing changed. To wait
+/// for a change, use [_until].
 Future<void> _pumpIdle() =>
     Future<void>.delayed(const Duration(milliseconds: 80));
 
