@@ -49,7 +49,7 @@ Future<bool> confirmContainerPrune(
   return _sheet(
     context,
     title: 'Prune unused images?',
-    consequence: 'This deletes dangling images on $hostAlias and reclaims $size.',
+    consequence: 'This deletes untagged images no container uses on $hostAlias and reclaims $size.',
     warning:
         'Never auto-pruned. Type $hostAlias to confirm. Image data cannot be restored from Kelola.',
     token: hostAlias,

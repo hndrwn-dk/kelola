@@ -10,11 +10,15 @@ class ContainerImagesParser {
     final dfBody = _section(stdout, 'DF');
     final images = _parseImages(imageBody, engine)
       ..sort((a, b) => b.sizeBytes.compareTo(a.sizeBytes));
-    final reclaim = _parseReclaimable(dfBody);
+    final prunable = engine == 'podman'
+        ? _podmanPrunable(imageBody)
+        : _dockerPrunable(dfBody);
+    final bytes = _sum(prunable);
     return ContainerImageInventory(
       images: images,
-      reclaimableBytes: reclaim.$1,
-      reclaimableLabel: reclaim.$2,
+      prunableCount: prunable?.length,
+      reclaimableBytes: bytes ?? 0,
+      reclaimableLabel: bytes == null ? '' : _labelFromBytes(bytes),
       engine: engine,
     );
   }
@@ -95,23 +99,66 @@ class ContainerImagesParser {
     );
   }
 
-  (int, String) _parseReclaimable(String df) {
-    for (final line in df.split('\n')) {
-      final t = line.trim();
-      if (!t.toLowerCase().startsWith('images')) {
-        continue;
-      }
-      final sizes = RegExp(r'[\d.]+[KMGT]i?B', caseSensitive: false)
-          .allMatches(t)
-          .map((m) => m.group(0)!)
-          .toList();
-      if (sizes.isEmpty) {
-        return (0, '');
-      }
-      final label = sizes.last;
-      return (parseByteSize(label), label);
+  /// Bytes only this image holds, per prunable image. An unreadable size is
+  /// null. The whole result is null when the engine gave no list.
+  List<int?>? _dockerPrunable(String df) {
+    final images = _decodeList(df);
+    if (images == null) {
+      return null;
     }
-    return (0, '');
+    return [
+      for (final img in images)
+        // An image pulled by digest has no tag but keeps its repository, and
+        // prune leaves it alone.
+        if (img['Repository'] == '<none>' &&
+            img['Tag'] == '<none>' &&
+            '${img['Containers']}' == '0')
+          _sizeOrNull('${img['UniqueSize']}'),
+    ];
+  }
+
+  List<int?>? _podmanPrunable(String raw) {
+    final images = _decodeList(raw);
+    if (images == null) {
+      return null;
+    }
+    return [
+      for (final img in images)
+        if (img['Dangling'] == true && (img['Containers'] ?? 0) == 0)
+          switch ((img['Size'], img['SharedSize'] ?? 0)) {
+            (final num size, final num shared) => (size - shared).toInt(),
+            _ => null,
+          },
+    ];
+  }
+
+  List<Map<String, dynamic>>? _decodeList(String raw) {
+    try {
+      final decoded = jsonDecode(raw.trim());
+      if (decoded is! List) {
+        return null;
+      }
+      return [
+        for (final item in decoded)
+          if (item is Map) item.cast<String, dynamic>(),
+      ];
+    } on FormatException {
+      return null;
+    }
+  }
+
+  int? _sizeOrNull(String raw) {
+    return RegExp(r'^[\d.]+\s*([KMGT]i?)?B$', caseSensitive: false)
+            .hasMatch(raw.trim())
+        ? parseByteSize(raw)
+        : null;
+  }
+
+  int? _sum(List<int?>? sizes) {
+    if (sizes == null || sizes.contains(null)) {
+      return null;
+    }
+    return sizes.fold<int>(0, (sum, s) => sum + s!);
   }
 
   String _labelFromBytes(int bytes) {
@@ -120,6 +167,9 @@ class ContainerImagesParser {
     }
     if (bytes >= 1000000) {
       return '${(bytes / 1000000).toStringAsFixed(1)}MB';
+    }
+    if (bytes >= 1000) {
+      return '${(bytes / 1000).toStringAsFixed(1)}kB';
     }
     return '${bytes}B';
   }
