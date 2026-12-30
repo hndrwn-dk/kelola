@@ -181,6 +181,32 @@ void main() {
     },
   );
 
+  test('the provider check uses the authority Android resolves', () {
+    // ContentResolver drops a leading `user@` before it looks a provider up.
+    expect(reader, contains("uri.authority?.substringAfterLast('@')"));
+    expect('uri.authority'.allMatches(reader), hasLength(1));
+  });
+
+  test('own directories are matched by device and inode, not only by path', () {
+    // /data/data is bind mounted on /data/user/0, so one directory has two
+    // canonical paths.
+    expect(reader, contains('if (isOwnFile(context, file))'));
+    final own = reader.substring(
+      reader.indexOf('private fun isOwnFile('),
+      reader.indexOf('private fun ownDirs('),
+    );
+    expect(own, contains('generateSequence(file) { it.parentFile }'));
+    expect(own, contains('it.st_dev to it.st_ino'));
+  });
+
+  test('a SEND extra that cannot be read counts as no file', () {
+    final stream = reader.substring(
+      reader.indexOf('fun streamOf('),
+      reader.indexOf('private fun problem('),
+    );
+    expect(stream, contains('catch (e: RuntimeException)'));
+  });
+
   test('MainActivity hands bytes to Dart on the incoming_file channel', () {
     expect(activity, contains('"com.tursinalabs.kelola/incoming_file"'));
     expect(kIncomingFileChannelName, 'com.tursinalabs.kelola/incoming_file');
