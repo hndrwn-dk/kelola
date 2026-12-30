@@ -199,6 +199,14 @@ void main() {
     expect(own, contains('it.st_dev to it.st_ino'));
   });
 
+  test('a SEND extra that cannot be read counts as no file', () {
+    final stream = reader.substring(
+      reader.indexOf('fun streamOf('),
+      reader.indexOf('private fun problem('),
+    );
+    expect(stream, contains('catch (e: RuntimeException)'));
+  });
+
   test('MainActivity hands bytes to Dart on the incoming_file channel', () {
     expect(activity, contains('"com.tursinalabs.kelola/incoming_file"'));
     expect(kIncomingFileChannelName, 'com.tursinalabs.kelola/incoming_file');

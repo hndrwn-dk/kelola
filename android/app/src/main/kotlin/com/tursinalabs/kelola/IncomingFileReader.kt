@@ -57,13 +57,18 @@ object IncomingFileReader {
 
     private val SCHEMES = setOf(ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_FILE)
 
-    /** The shared file of a SEND intent. */
+    /** The shared file of a SEND intent; null when the extras can't be read. */
     fun streamOf(intent: Intent): Uri? =
-        if (Build.VERSION.SDK_INT >= 33) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            }
+        } catch (e: RuntimeException) {
+            // BadParcelableException: an extra of a class Kelola doesn't have.
+            null
         }
 
     private fun problem(name: String): Map<String, Any> = mapOf("problem" to name)
