@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -55,13 +57,18 @@ object IncomingFileReader {
 
     private val SCHEMES = setOf(ContentResolver.SCHEME_CONTENT, ContentResolver.SCHEME_FILE)
 
-    /** The shared file of a SEND intent. */
+    /** The shared file of a SEND intent; null when the extras can't be read. */
     fun streamOf(intent: Intent): Uri? =
-        if (Build.VERSION.SDK_INT >= 33) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            }
+        } catch (e: RuntimeException) {
+            // BadParcelableException: an extra of a class Kelola doesn't have.
+            null
         }
 
     private fun problem(name: String): Map<String, Any> = mapOf("problem" to name)
@@ -74,7 +81,10 @@ object IncomingFileReader {
         var checkedFile: File? = null
         when (uri.scheme?.lowercase()) {
             ContentResolver.SCHEME_CONTENT -> {
-                val authority = uri.authority ?: return problem("unreadable")
+                // `user@authority` names the same provider: Android drops the
+                // user part before it looks the provider up.
+                val authority = uri.authority?.substringAfterLast('@')
+                    ?: return problem("unreadable")
                 val own = context.packageName
                 if (authority == own || authority.startsWith("$own.")) {
                     // One of Kelola's own providers: never read our files.
@@ -87,7 +97,7 @@ object IncomingFileReader {
             ContentResolver.SCHEME_FILE -> {
                 val path = uri.path ?: return problem("unreadable")
                 val file = File(path).canonicalFile
-                if (ownDirs(context).any { file.path == it || file.path.startsWith(it + File.separator) }) {
+                if (isOwnFile(context, file)) {
                     return problem("unreadable")
                 }
                 name = file.name
@@ -108,6 +118,27 @@ object IncomingFileReader {
         val bytes = input.use { readCapped(it) } ?: return problem("tooLarge")
         return mapOf("bytes" to bytes)
     }
+
+    /**
+     * True when [file] is one of [ownDirs] or inside one. Also compared by
+     * device and inode: Android 11+ bind mounts /data/data on /data/user/0,
+     * so one directory can have two canonical paths.
+     */
+    private fun isOwnFile(context: Context, file: File): Boolean {
+        val own = ownDirs(context)
+        val ownIds = own.mapNotNull { fileId(it) }
+        return generateSequence(file) { it.parentFile }.any {
+            it.path in own || fileId(it.path) in ownIds
+        }
+    }
+
+    /** Device and inode; null when [path] can't be looked up. */
+    private fun fileId(path: String): Pair<Long, Long>? =
+        try {
+            Os.stat(path).let { it.st_dev to it.st_ino }
+        } catch (e: ErrnoException) {
+            null
+        }
 
     /** Kelola's private directories, canonical. */
     private fun ownDirs(context: Context): List<String> {
