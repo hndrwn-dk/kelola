@@ -156,23 +156,13 @@ String containerListEmptyCopy(ContainerListFilter filter, {String query = ''}) {
   };
 }
 
-/// Leaves paused containers out: the line has no room for a third count, and
-/// the Paused chip shows it.
+/// Engine and total only: the chips below show the count per state, and a
+/// longer line is cut off beside the app bar buttons on a phone.
 String containerListKicker(
   List<ContainerRow> rows, {
   List<String> engines = const [],
 }) {
-  final engine = _kickerEngine(rows, engines);
-  var running = 0;
-  var stopped = 0;
-  for (final r in rows) {
-    if (r.running) {
-      running++;
-    } else if (!isPausedContainer(r)) {
-      stopped++;
-    }
-  }
-  return '$engine · $running RUNNING · $stopped STOPPED';
+  return '${_kickerEngine(rows, engines)} · ${rows.length} total';
 }
 
 String _kickerEngine(List<ContainerRow> rows, List<String> engines) {

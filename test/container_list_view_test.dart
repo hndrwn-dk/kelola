@@ -122,16 +122,16 @@ void main() {
     expect(groups.first.rows.single.names, 'web');
   });
 
-  test('kicker names engine and running/stopped counts', () {
+  test('kicker is the engine and total, short enough for a narrow phone', () {
     expect(
       containerListKicker(all),
-      'DOCKER \u00b7 2 RUNNING \u00b7 3 STOPPED',
+      'DOCKER \u00b7 5 total',
     );
     expect(
       containerListKicker([
         _row(names: 'db', engine: 'podman', state: 'exited', status: 'Exited'),
       ]),
-      'PODMAN \u00b7 0 RUNNING \u00b7 1 STOPPED',
+      'PODMAN \u00b7 1 total',
     );
   });
 
@@ -157,10 +157,6 @@ void main() {
     expect(names(ContainerListFilter.paused), ['cache']);
     expect(names(ContainerListFilter.stopped), ['watchtower']);
     expect(names(ContainerListFilter.all), ['plex', 'cache', 'watchtower']);
-    expect(
-      containerListKicker(rows),
-      'DOCKER \u00b7 1 RUNNING \u00b7 1 STOPPED',
-    );
   });
 
   test('the Paused chip shows only with a paused container or while selected',
