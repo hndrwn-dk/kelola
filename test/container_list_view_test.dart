@@ -135,6 +135,47 @@ void main() {
     );
   });
 
+  test('a paused container is counted on its own, not as stopped', () {
+    final paused = _row(
+      names: 'cache',
+      state: 'paused',
+      status: 'Up 5 minutes (Paused)',
+    );
+    final rows = [plex, paused, watchtower];
+    final counts = ContainerListCounts.from(rows);
+    expect(counts.running, 1);
+    expect(counts.paused, 1);
+    expect(counts.stopped, 1);
+    expect(counts.all, 3);
+    expect(
+      containerListChipLabel(ContainerListFilter.paused, counts),
+      'Paused 1',
+    );
+    List<String> names(ContainerListFilter f) =>
+        [for (final r in ContainerListView.build(rows, f).rows) r.names];
+    expect(names(ContainerListFilter.running), ['plex']);
+    expect(names(ContainerListFilter.paused), ['cache']);
+    expect(names(ContainerListFilter.stopped), ['watchtower']);
+    expect(names(ContainerListFilter.all), ['plex', 'cache', 'watchtower']);
+    expect(
+      containerListKicker(rows),
+      'DOCKER \u00b7 1 RUNNING \u00b7 1 STOPPED',
+    );
+  });
+
+  test('the Paused chip shows only with a paused container or while selected',
+      () {
+    final none = ContainerListCounts.from([plex, watchtower]);
+    final one = ContainerListCounts.from([_row(names: 'c', state: 'paused')]);
+    const all = ContainerListFilter.all;
+    const paused = ContainerListFilter.paused;
+    expect(visibleContainerFilters(none, all), isNot(contains(paused)));
+    expect(visibleContainerFilters(none, all), hasLength(4));
+    expect(visibleContainerFilters(one, all), ContainerListFilter.values);
+    expect(visibleContainerFilters(none, paused), contains(paused));
+    expect(containerListEmptyCopy(paused), 'No paused containers.');
+  });
+
   test('meta is image and ports; restarting uses server status, no invented count',
       () {
     expect(containerListMeta(plex), 'linuxserver/plex');

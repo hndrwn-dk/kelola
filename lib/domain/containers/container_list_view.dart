@@ -2,25 +2,28 @@ import 'package:kelola/domain/facts/host_facts.dart';
 import 'package:kelola/domain/k8s/workload.dart';
 import 'package:kelola/domain/containers/container_row.dart';
 
-enum ContainerListFilter { running, stopped, unhealthy, all }
+enum ContainerListFilter { running, paused, stopped, unhealthy, all }
 
 enum ContainerHealth { healthy, warning, failed, unknown }
 
 class ContainerListCounts {
   const ContainerListCounts({
     required this.running,
+    required this.paused,
     required this.stopped,
     required this.unhealthy,
     required this.all,
   });
 
   final int running;
+  final int paused;
   final int stopped;
   final int unhealthy;
   final int all;
 
   factory ContainerListCounts.from(List<ContainerRow> rows) {
     var running = 0;
+    var paused = 0;
     var stopped = 0;
     var unhealthy = 0;
     for (final r in rows) {
@@ -29,12 +32,15 @@ class ContainerListCounts {
       }
       if (r.running) {
         running++;
-      } else if (!isRestartingContainer(r)) {
+      } else if (isPausedContainer(r)) {
+        paused++;
+      } else if (_isStopped(r)) {
         stopped++;
       }
     }
     return ContainerListCounts(
       running: running,
+      paused: paused,
       stopped: stopped,
       unhealthy: unhealthy,
       all: rows.length,
@@ -67,8 +73,8 @@ class ContainerListView {
   }) {
     var list = switch (filter) {
       ContainerListFilter.running => rows.where((r) => r.running).toList(),
-      ContainerListFilter.stopped =>
-        rows.where((r) => !r.running && !isRestartingContainer(r)).toList(),
+      ContainerListFilter.paused => rows.where(isPausedContainer).toList(),
+      ContainerListFilter.stopped => rows.where(_isStopped).toList(),
       ContainerListFilter.unhealthy =>
         rows.where(isUnhealthyContainer).toList(),
       ContainerListFilter.all => rows,
@@ -94,6 +100,12 @@ class ContainerListView {
 bool isRestartingContainer(ContainerRow row) =>
     row.state.toLowerCase() == 'restarting';
 
+/// Frozen, not stopped: its processes are still in memory.
+bool isPausedContainer(ContainerRow row) => row.state.toLowerCase() == 'paused';
+
+bool _isStopped(ContainerRow row) =>
+    !row.running && !isRestartingContainer(row) && !isPausedContainer(row);
+
 bool isUnhealthyContainer(ContainerRow row) {
   if (isRestartingContainer(row)) {
     return true;
@@ -107,12 +119,24 @@ ContainerListFilter defaultContainerListFilter(List<ContainerRow> rows) {
       : ContainerListFilter.all;
 }
 
+/// The chips to draw: Paused only when a container is paused, or while it is
+/// the [selected] filter, so unpausing the last one does not hide it.
+List<ContainerListFilter> visibleContainerFilters(
+  ContainerListCounts counts,
+  ContainerListFilter selected,
+) => [
+  for (final f in ContainerListFilter.values)
+    if (f != ContainerListFilter.paused || counts.paused > 0 || f == selected)
+      f,
+];
+
 String containerListChipLabel(
   ContainerListFilter filter,
   ContainerListCounts counts,
 ) {
   return switch (filter) {
     ContainerListFilter.running => 'Running ${counts.running}',
+    ContainerListFilter.paused => 'Paused ${counts.paused}',
     ContainerListFilter.stopped => 'Stopped ${counts.stopped}',
     ContainerListFilter.unhealthy => 'Unhealthy ${counts.unhealthy}',
     ContainerListFilter.all => 'All ${counts.all}',
@@ -125,12 +149,15 @@ String containerListEmptyCopy(ContainerListFilter filter, {String query = ''}) {
   }
   return switch (filter) {
     ContainerListFilter.running => 'No running containers.',
+    ContainerListFilter.paused => 'No paused containers.',
     ContainerListFilter.stopped => 'No stopped containers.',
     ContainerListFilter.unhealthy => 'No unhealthy containers.',
     ContainerListFilter.all => 'No containers.',
   };
 }
 
+/// Leaves paused containers out: the line has no room for a third count, and
+/// the Paused chip shows it.
 String containerListKicker(
   List<ContainerRow> rows, {
   List<String> engines = const [],
@@ -141,7 +168,7 @@ String containerListKicker(
   for (final r in rows) {
     if (r.running) {
       running++;
-    } else {
+    } else if (!isPausedContainer(r)) {
       stopped++;
     }
   }
@@ -263,7 +290,7 @@ String? containerListPill(ContainerRow row) {
   if (row.status.toLowerCase().contains('unhealthy')) {
     return 'unhealthy';
   }
-  if (row.state.toLowerCase() == 'paused') {
+  if (isPausedContainer(row)) {
     return 'paused';
   }
   return containerUptimePill(row);

@@ -69,6 +69,7 @@ void main() {
       final d = parseServiceDetection(
         '$_lampPs'
         '|{"Image":"redis:7","Names":"infra-cache-1","State":"exited"}\n'
+        '|{"Image":"app","Names":"old-app","State":"exited"}\n'
         '|{"Image":"app","Names":"paused-app","State":"paused"}\n'
         '|{"Image":"app","Names":"up-app","State":"running"}\n'
         '|{"Image":"app","Names":"loop-app","State":"restarting"}\n'
@@ -76,7 +77,8 @@ void main() {
         '|{"State":"exited"}\n',
         now: _now,
       );
-      // infra-cache-1 once, and paused-app; old-web is a service of its own.
+      // infra-cache-1 once, and old-app; a paused app is not stopped, and
+      // old-web is a service of its own.
       expect(d.otherStopped, 2);
       expect(d.services.map((s) => s.container), contains('old-web'));
       expect(ServiceDetection.fromJson(d.toJson())!.otherStopped, 2);
@@ -133,10 +135,10 @@ void main() {
     test('state mapping', () {
       expect(containerServiceState('running'), ServiceState.running);
       expect(containerServiceState('restarting'), ServiceState.failed);
+      expect(containerServiceState('paused'), ServiceState.paused);
       for (final s in [
         'exited',
         'created',
-        'paused',
         'dead',
         'removing',
         '?',

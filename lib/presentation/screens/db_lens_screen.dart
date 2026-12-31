@@ -229,7 +229,7 @@ String? _unitState(ServiceState s) => switch (s) {
   ServiceState.running => 'active',
   ServiceState.failed => 'failed',
   ServiceState.stopped => 'inactive',
-  ServiceState.installed => null,
+  ServiceState.installed || ServiceState.paused => null,
 };
 
 /// M53 §8: the database lens (MariaDB / MySQL, PostgreSQL). One

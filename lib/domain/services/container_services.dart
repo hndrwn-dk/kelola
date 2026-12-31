@@ -93,5 +93,6 @@ ServiceState containerServiceState(String state) =>
     switch (state.trim().toLowerCase()) {
       'running' => ServiceState.running,
       'restarting' => ServiceState.failed,
+      'paused' => ServiceState.paused,
       _ => ServiceState.stopped,
     };
