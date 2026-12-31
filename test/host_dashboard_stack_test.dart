@@ -141,8 +141,8 @@ void main() {
       expect(opened?.id, ServiceId.apache);
     });
 
-    testWidgets('stopped containers share one Stopped tile; running, failed '
-        'and host services keep theirs', (tester) async {
+    testWidgets('stopped containers share one Stopped tile; running, paused, '
+        'failed and host services keep theirs', (tester) async {
       var containersOpened = 0;
       DetectedService ctr(String name, ServiceState state) => DetectedService(
         id: ServiceId.apache,
@@ -154,6 +154,7 @@ void main() {
         _detection([
           ctr('lamp-web', ServiceState.running),
           ctr('web-apache', ServiceState.stopped),
+          ctr('held', ServiceState.paused),
           ctr('flappy', ServiceState.failed),
           ctr('old-web', ServiceState.stopped),
           _apache,
@@ -163,12 +164,14 @@ void main() {
       final tiles = tester.widgetList<ToolTile>(find.byType(ToolTile)).toList();
       expect([for (final t in tiles) t.meta], [
         'lamp-web · running',
+        'held · paused',
         'flappy · failed',
         'stopped',
         '2 containers',
       ]);
       expect(tiles.last.label, 'Stopped');
-      expect(tiles[1].status, HealthStatus.failed);
+      expect(tiles[1].status, isNull);
+      expect(tiles[2].status, HealthStatus.failed);
       expect(find.text('web-apache · stopped'), findsNothing);
 
       await tester.tap(find.text('Stopped'));

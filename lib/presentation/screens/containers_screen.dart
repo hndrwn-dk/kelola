@@ -186,7 +186,8 @@ class _ContainersScreenState extends ConsumerState<ContainersScreen> {
                   spacing: 5,
                   runSpacing: 5,
                   children: [
-                    for (final filter in ContainerListFilter.values)
+                    for (final filter
+                        in visibleContainerFilters(counts, _filter))
                       FilterPill(
                         label: containerListChipLabel(filter, counts),
                         selected: _filter == filter,

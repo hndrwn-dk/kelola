@@ -18,7 +18,7 @@ String stackTileMeta(DetectedService s) {
 }
 
 /// M52c: a container service that gets no tile of its own: stopped (exited,
-/// created, paused, dead). Running and failed (restarting) containers keep
+/// created, dead). Running, paused and failed (restarting) containers keep
 /// theirs; host services always do.
 bool isCollapsedStackService(DetectedService s) =>
     s.inContainer && s.state == ServiceState.stopped;

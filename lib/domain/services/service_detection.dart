@@ -1,8 +1,9 @@
 import 'package:kelola/domain/services/container_services.dart';
 import 'package:kelola/domain/services/service_catalog.dart';
 
-/// `installed` = binary found, no unit seen.
-enum ServiceState { running, stopped, failed, installed }
+/// `installed` = binary found, no unit seen. `paused` = a paused container;
+/// host services never have it.
+enum ServiceState { running, stopped, failed, installed, paused }
 
 class DetectedService {
   const DetectedService({
