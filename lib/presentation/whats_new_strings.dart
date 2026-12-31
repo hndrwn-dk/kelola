@@ -11,8 +11,7 @@ abstract final class WhatsNewStrings {
   static String label(String version) => "What's new · $version";
 
   static const notes = <String>[
-    'Pause and unpause containers.',
-    'Clearer container errors, and a fingerprint check before Remove and Prune.',
-    'Fixes for opening handoff files, Kubernetes status and the nginx view.',
+    'Paused containers now have their own count and filter.',
+    'The Containers header is no longer cut off on narrow screens.',
   ];
 }
