@@ -1,7 +1,7 @@
 name: kelola
 description: Agentless Linux server administration from a phone.
 publish_to: "none"
-version: 0.10.0+128
+version: 0.11.0+129
 
 environment:
   sdk: ^3.13.0

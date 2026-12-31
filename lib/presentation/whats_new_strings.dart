@@ -11,8 +11,8 @@ abstract final class WhatsNewStrings {
   static String label(String version) => "What's new · $version";
 
   static const notes = <String>[
-    'Move your hosts to a new phone by scanning a QR code.',
-    'Backup files: see what will change, then merge or replace.',
-    'New read-only views for Argo CD, databases and PHP-FPM.',
+    'Pause and unpause containers.',
+    'Clearer container errors, and a fingerprint check before Remove and Prune.',
+    'Fixes for opening handoff files, Kubernetes status and the nginx view.',
   ];
 }
